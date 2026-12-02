@@ -7,7 +7,7 @@ import { allIdeas, ideaById, LENGTHS, SETTINGS, WHEN_LABEL, LEADER_NOTE } from "
 import { allIdeas as justIdeas, INTRO as JUST_INTRO, PROMPTS as JUST_PROMPTS, LIST as JUST_LIST } from "./justus.js";
 import { INTRO as BE_INTRO, challengeFor, reconnectFor } from "./presence.js";
 
-const APP_VERSION = "12";
+const APP_VERSION = "13";
 
 const app = {
   settings: db.loadSettings(),
@@ -102,31 +102,55 @@ function otherName() {
 }
 
 async function render() {
-  const tick = ++renderTick;
-  routeFromHash();
-  if (new URLSearchParams(location.search).get("preview-update") === "1") app.updateReady = true;
-  const root = document.getElementById("app");
-  const onboard = !profile();
-  const setup = !onboard && !app.settings.setupDone && !app.settings.skipSync;
-  const teaching = !onboard && !setup && (!app.settings.seenGuide || app.showGuide);
-  root.className = "app" + (onboard || setup || teaching ? " solo" : "");
-  const html = onboard ? viewOnboard() : setup ? viewSetup() : shell(await body());
-  if (tick !== renderTick) return;
-  root.innerHTML = html;
-  const place = `${app.route}:${app.param}`;
-  if (place !== app.painted) {
-    app.painted = place;
-    window.scrollTo(0, 0);
+  if (app.renderStopped) return;
+  if (app.rendering) {
+    app.renderQueued = true;
+    return;
   }
-  document.getElementById("splash")?.classList.add("hide");
-  fixNativeFields();
-  if (app.composer) document.querySelector(".composer-actions")?.scrollIntoView({ block: "nearest" });
-  if (app.focusSyncKey) {
-    const field = document.getElementById("sync-key") || document.getElementById("setup-token");
-    if (field) {
-      app.focusSyncKey = false;
-      field.scrollIntoView({ block: "center" });
-      field.focus();
+  const now = Date.now();
+  app.renderTimes = (app.renderTimes || []).filter((t) => now - t < 2000);
+  app.renderTimes.push(now);
+  if (app.renderTimes.length > 40) {
+    showStepReload();
+    return;
+  }
+  app.rendering = true;
+  const tick = ++renderTick;
+  try {
+    routeFromHash();
+    if (new URLSearchParams(location.search).get("preview-update") === "1") app.updateReady = true;
+    const root = document.getElementById("app");
+    const onboard = !profile();
+    const setup = !onboard && !app.settings.setupDone && !app.settings.skipSync;
+    const teaching = !onboard && !setup && (!app.settings.seenGuide || app.showGuide);
+    root.className = "app" + (onboard || setup || teaching ? " solo" : "");
+    const html = onboard ? viewOnboard() : setup ? viewSetup() : shell(await body());
+    if (tick !== renderTick) return;
+    root.innerHTML = html;
+    const place = `${app.route}:${app.param}`;
+    if (place !== app.painted) {
+      app.painted = place;
+      window.scrollTo(0, 0);
+    }
+    document.getElementById("splash")?.classList.add("hide");
+    fixNativeFields();
+    if (app.composer) document.querySelector(".composer-actions")?.scrollIntoView({ block: "nearest" });
+    if (app.focusSyncKey) {
+      const field = document.getElementById("sync-key") || document.getElementById("setup-token");
+      if (field) {
+        app.focusSyncKey = false;
+        field.scrollIntoView({ block: "center" });
+        field.focus();
+      }
+    }
+  } catch (err) {
+    console.error(err);
+    showStepReload();
+  } finally {
+    app.rendering = false;
+    if (app.renderQueued && !app.renderStopped) {
+      app.renderQueued = false;
+      render();
     }
   }
 }
@@ -759,17 +783,91 @@ function viewThread(id) {
   return `<div class="view"><button class="text-btn" type="button" data-go="#/ask">All questions</button><h1>${esc(title)}</h1>${q.finished ? finishedBadge(q) : draftBadge()}${thread}${box}</div>`;
 }
 
+function entrySyncLine(updatedAt) {
+  const at = updatedAt || 0;
+  if (!navigator.onLine || app.heldOffline || !app.settings.token || !app.settings.passphrase) return "Saved on this phone. Not sent yet.";
+  if (app.syncing || !at || (app.settings.lastSyncAt || 0) < at) return "Saved on this phone. Not sent yet.";
+  return "Sent.";
+}
+
+function entryStateName(entry) {
+  if (!entry?.finished) return "Draft";
+  if (entry.visibility === "shared" && entry.text) return "Shared";
+  return "Private";
+}
+
+function whenLabel(stamp) {
+  if (!stamp) return "No date yet";
+  return new Date(stamp).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function journalAckBlock(entry, who) {
+  const ack = entry.ack;
+  if (who === "brandon" && entry.finished && entry.visibility === "shared" && entry.text) {
+    if (ack?.finished) {
+      return `<div class="note"><strong>You</strong>${finishedBadge(ack)}<p>${nl(ack.text || "")}</p><p class="quiet">You’re done with this one. ${ack.text ? "Tabby can read it." : "Waiting on this phone to send it."}</p><p class="sync-line">${esc(entrySyncLine(ack.updatedAt || entry.updatedAt))}</p></div>`;
+    }
+    return `${draftBadge()}<p class="quiet">Your response. Tabby cannot see it until you tap I’m finished.</p><textarea data-save="journal-ack" data-id="${entry.id}">${esc(ack?.text || "")}</textarea><p class="sync-line">${esc(entrySyncLine(ack?.updatedAt))}</p><button class="primary full" type="button" data-action="finish-ack" data-id="${entry.id}">I’m finished</button>`;
+  }
+  if (ack?.finished && ack.text) {
+    return `<div class="note"><strong>Brandon</strong>${finishedBadge(ack)}<p>${nl(ack.text)}</p><p class="sync-line">${esc(entrySyncLine(ack.updatedAt || entry.updatedAt))}</p></div>`;
+  }
+  if (ack && !ack.finished && who !== "brandon") {
+    return `<p class="quiet">Brandon is writing a response. You will see it when he taps I’m finished.</p>`;
+  }
+  return "";
+}
+
+function findEntries() {
+  const who = profile();
+  const items = [];
+  for (const entry of app.state.journal || []) {
+    if (!entry || entry.removed) continue;
+    const owner = entry.by || "tabby";
+    const mine = owner === who;
+    const state = entryStateName(entry);
+    if (!mine && state === "Draft" && !entry.private && !entry.ct && !entry.text) continue;
+    const person = owner === "brandon" ? "Brandon" : "Tabby";
+    const hint =
+      state === "Draft"
+        ? mine
+          ? "Still a draft. The other person cannot see it."
+          : "Still a draft. You cannot see it yet."
+        : state === "Private"
+          ? "Private. Only the writer can read it."
+          : "Shared.";
+    const preview = (mine || state === "Shared") && entry.text ? `<p>${nl(String(entry.text).slice(0, 180))}</p>` : "";
+    items.push(
+      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p></article>`
+    );
+    if (!entry.ack) continue;
+    const ackState = entry.ack.finished ? (entry.ack.text ? "Shared" : "Private") : "Draft";
+    if (who !== "brandon" && ackState === "Draft") {
+      items.push(`<article class="card find-entry"><p><strong>Brandon</strong> · ${esc(whenLabel(entry.ack.updatedAt || entry.updatedAt))} · Draft</p><p class="quiet small">Still a draft. You cannot see it yet.</p></article>`);
+      continue;
+    }
+    if (who !== "brandon" && !entry.ack.text) continue;
+    const ackText = entry.ack.finished && entry.ack.text ? `<p>${nl(String(entry.ack.text).slice(0, 180))}</p>` : "";
+    items.push(
+      `<article class="card find-entry"><p><strong>Brandon</strong> · ${esc(whenLabel(entry.ack.finishedAt || entry.ack.updatedAt || entry.updatedAt))} · ${ackState}</p><p class="quiet small">${ackState === "Draft" ? "Still a draft. Tabby cannot see it." : ackState === "Private" ? "Private. Only Brandon can read it." : "Shared."}</p>${ackText}<p class="sync-line">${esc(entrySyncLine(entry.ack.updatedAt))}</p></article>`
+    );
+  }
+  return `<section class="find-entries"><h2>Find an entry</h2>${items.join("") || `<p class="quiet">No entries on this phone yet.</p>`}</section>`;
+}
+
 function viewJournal() {
   const who = profile();
-  const draft = (app.state.journal || []).find((e) => (e.by || "tabby") === who && !e.finished && !e.removed);
+  const name = who === "brandon" ? "Brandon" : "Tabby";
+  const draft = who === "tabby" ? (app.state.journal || []).find((e) => (e.by || "tabby") === "tabby" && !e.finished && !e.removed) : null;
   const form =
     who === "tabby"
       ? `<div class="card">${draftBadge()}
+      <p class="quiet">This is still a draft. Brandon cannot see it. Tap I’m finished when you want it kept. Check Share only if he should be able to read it after that.</p>
       <label>Get it all out<textarea data-save="journal-live" data-id="${esc(draft?.id || "")}">${esc(draft?.text || "")}</textarea></label>
       <label class="check"><input data-save="journal-share" data-id="${esc(draft?.id || "")}" type="checkbox" ${draft?.share ? "checked" : ""}> <span>Share with Brandon after I mark this finished</span></label>
-      <p class="quiet small">Autosaved. He cannot read a draft, even after the phones sync.</p>
-      <button class="primary" type="button" data-action="finish-journal" data-id="${esc(draft?.id || "")}">I’m finished</button></div>`
-      : `<p class="quiet">You see an entry only after Tabby marks it finished and chooses to share it. An acknowledgment stays yours until you mark that finished too.</p>`;
+      ${draft?.updatedAt ? `<p class="sync-line">${esc(entrySyncLine(draft.updatedAt))}</p>` : ""}
+      <button class="primary full" type="button" data-action="finish-journal" data-id="${esc(draft?.id || "")}">I’m finished</button></div>`
+      : `<p class="quiet">You see an entry only after Tabby marks it finished and chooses to share it. Your response stays yours until you tap I’m finished.</p>`;
   const rows = (app.state.journal || [])
     .filter((e) => !e.removed && e !== draft)
     .map((e) => {
@@ -780,18 +878,16 @@ function viewJournal() {
       if (!mine && e.private && !e.text) return "";
       const text = e.text || (e.locked ? "This draft needs the backup code in Settings." : "");
       if (!text && !mine) return "";
-      const ack = e.ack;
-      const ackVisible = ack && (ack.finished || who === "brandon");
-      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${e.visibility === "shared" && e.finished ? "Shared" : "Private"}</p><p>${nl(text)}</p>${
-        who === "brandon" && e.finished && e.visibility === "shared"
-          ? `${ack?.finished ? "" : draftBadge()}<textarea data-save="journal-ack" data-id="${e.id}">${esc(ack?.text || "")}</textarea><button class="soft" type="button" data-action="finish-ack" data-id="${e.id}">I’m finished</button>`
-          : ackVisible && ack?.text
-            ? `<div class="note"><strong>Brandon</strong>${ack.finished ? finishedBadge(ack) : ""}${nl(ack.text)}</div>`
-            : ""
-      }</article>`;
+      const state = entryStateName(e);
+      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${journalAckBlock(e, who)}</article>`;
     })
     .join("");
-  return `<div class="view"><h1>Open journal</h1>${form}${rows || `<p class="quiet">Nothing finished here yet. A few honest sentences are enough.</p>`}</div>`;
+  const shared = (app.state.journal || []).filter((e) => !e.removed && e.finished && e.visibility === "shared" && e.text);
+  const waiting =
+    who === "brandon" && shared.length > 0 && shared.every((e) => e.ack?.finished)
+      ? `<p class="quiet">You’re done with what Tabby has shared. Waiting on Tabby for anything new.</p>`
+      : "";
+  return `<div class="view"><h1>Open journal</h1><p class="quiet small">This phone is ${esc(name)}.</p>${form}${waiting}${rows || (who === "brandon" ? "" : `<p class="quiet">Nothing finished here yet. A few honest sentences are enough.</p>`)}${findEntries()}</div>`;
 }
 
 function viewDates() {
@@ -1203,11 +1299,12 @@ function calmingOverlay() {
 const SAVE_ACTIONS = new Set(["save-event", "save-shift", "save-goal", "save-proposal"]);
 
 function runAction(action, btn) {
-  try {
-    handle(action, btn);
-  } catch (err) {
-    showTrouble();
-  }
+  Promise.resolve()
+    .then(() => handle(action, btn))
+    .catch((err) => {
+      console.error(err);
+      showStepReload();
+    });
 }
 
 function onClick(event) {
@@ -1232,9 +1329,11 @@ function onClick(event) {
 }
 
 function onInput(event) {
+  if (app.rendering) return;
   const el = event.target;
   if (el.dataset.save === "answer") {
     const rec = dayRec(el.dataset.day);
+    if (rec[el.dataset.who]?.finished) return;
     rec[el.dataset.who] = { ...(rec[el.dataset.who] || {}), text: el.value, updatedAt: Date.now(), finished: false };
     scheduleSave();
   }
@@ -1242,6 +1341,7 @@ function onInput(event) {
     const rec = dayRec(el.dataset.day);
     rec.parts = rec.parts || {};
     rec.parts[el.dataset.part] = rec.parts[el.dataset.part] || {};
+    if (rec.parts[el.dataset.part].tabby?.finished) return;
     rec.parts[el.dataset.part].tabby = {
       ...(rec.parts[el.dataset.part].tabby || {}),
       text: el.value,
@@ -1253,6 +1353,7 @@ function onInput(event) {
   if (el.dataset.save === "ex") {
     const rec = dayRec(el.dataset.day);
     rec.exercise = rec.exercise || {};
+    if (rec.exercise[profile()]?.finished) return;
     rec.exercise[profile()] = { ...(rec.exercise[profile()] || {}), [el.dataset.field]: el.value, updatedAt: Date.now(), finished: false };
     scheduleSave();
   }
@@ -1267,7 +1368,9 @@ function onInput(event) {
   if (el.dataset.save === "setup-token") app.settings.token = el.value.trim();
   if (el.dataset.save === "setup-pass") app.settings.passphrase = el.value;
   if (el.dataset.save === "journal-live") {
+    if (!el.value && !el.dataset.id) return;
     const entry = ensureJournalDraft(el.dataset.id);
+    if (entry.finished) return;
     el.dataset.id = entry.id;
     entry.text = el.value;
     entry.updatedAt = Date.now();
@@ -1275,14 +1378,15 @@ function onInput(event) {
     scheduleSave();
   }
   if (el.dataset.save === "journal-share") {
-    const entry = ensureJournalDraft(el.dataset.id);
+    const id = el.dataset.id || document.querySelector("textarea[data-save='journal-live']")?.dataset.id;
+    const entry = ensureJournalDraft(id);
     entry.share = el.checked;
     entry.updatedAt = Date.now();
     scheduleSave();
   }
   if (el.dataset.save === "journal-ack") {
     const entry = app.state.journal.find((item) => item.id === el.dataset.id);
-    if (entry) {
+    if (entry && !entry.ack?.finished) {
       entry.ack = { ...(entry.ack || {}), text: el.value, finished: false, by: "brandon", updatedAt: Date.now() };
       entry.updatedAt = Date.now();
       scheduleSave();
@@ -1649,6 +1753,8 @@ function finishedCopy(who) {
 }
 
 async function saveAndSync() {
+  const active = document.activeElement;
+  if (active && active !== document.body && active.blur) active.blur();
   app.state.updatedAt = Date.now();
   app.sheet = null;
   try {
@@ -1743,12 +1849,22 @@ function markPresent(id, title) {
   render();
 }
 
+function bindJournalDraft(entry) {
+  for (const el of document.querySelectorAll("[data-save='journal-live'], [data-save='journal-share'], [data-action='finish-journal']")) {
+    el.dataset.id = entry.id;
+  }
+}
+
 function ensureJournalDraft(id) {
-  let entry = (app.state.journal || []).find((item) => item.id === id);
+  let entry = id ? (app.state.journal || []).find((item) => item.id === id) : null;
+  if (!entry) {
+    entry = (app.state.journal || []).find((item) => (item.by || "tabby") === profile() && !item.finished && !item.removed);
+  }
   if (!entry) {
     entry = { id: logic.newId("j"), by: profile(), text: "", share: false, visibility: "private", finished: false, at: Date.now(), updatedAt: Date.now() };
     app.state.journal.push(entry);
   }
+  bindJournalDraft(entry);
   return entry;
 }
 
@@ -1807,7 +1923,12 @@ async function finishJournal(id) {
     ct: undefined,
     iv: undefined,
   });
-  app.banner = share ? "Finished. Brandon can read this now." : "Finished. This one stays private.";
+  app.banner = share
+    ? navigator.onLine
+      ? "Finished. Brandon can read this after it sends."
+      : "Finished. Saved on this phone. Not sent yet."
+    : "Finished. This one stays private. He cannot see it.";
+  markEdit();
   await saveAndSync();
 }
 
@@ -1827,7 +1948,8 @@ async function finishAck(id) {
   }
   entry.ack = { text, finished: true, finishedAt: Date.now(), updatedAt: Date.now(), by: "brandon" };
   entry.updatedAt = Date.now();
-  app.banner = "Finished. Tabby can read this now.";
+  app.banner = navigator.onLine ? "Finished. Tabby can read this after it sends." : "Finished. Saved on this phone. Not sent yet.";
+  markEdit();
   await saveAndSync();
 }
 
@@ -1987,6 +2109,21 @@ function showFormError(message) {
   box.textContent = message;
 }
 
+function showStepReload() {
+  app.renderStopped = true;
+  const root = document.getElementById("app");
+  if (!root || document.getElementById("reload-step")) return;
+  root.innerHTML = `<div class="view"><h1>This step needs a reload.</h1><p>Your words stay on this phone.</p><button class="primary" type="button" id="reload-step">Tap to reload this step</button></div>`;
+  document.getElementById("reload-step").addEventListener("click", async () => {
+    try {
+      await db.saveState(app.state);
+    } catch {
+      /* the words already in memory are what we can keep */
+    }
+    location.reload();
+  });
+}
+
 function showTrouble() {
   if (document.getElementById("trouble")) return;
   const bar = document.createElement("button");
@@ -1994,7 +2131,14 @@ function showTrouble() {
   bar.type = "button";
   bar.className = "trouble";
   bar.textContent = "Something went wrong. Tap to try again.";
-  bar.addEventListener("click", () => location.reload());
+  bar.addEventListener("click", async () => {
+    try {
+      await db.saveState(app.state);
+    } catch {
+      /* keep going to the reload */
+    }
+    location.reload();
+  });
   document.body.append(bar);
 }
 

@@ -173,6 +173,42 @@ function newer(a, b) {
   return (b?.updatedAt || 0) >= (a?.updatedAt || 0) ? b : a;
 }
 
+function mergeJournalAck(a, b) {
+  if (!a) return b || null;
+  if (!b) return a || null;
+  const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
+  const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
+  const newer = (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a;
+  return {
+    ...newer,
+    text: textPick?.text || "",
+    finished: !!(a.finished || b.finished),
+    finishedAt: a.finishedAt || b.finishedAt || newer.finishedAt || null,
+    by: "brandon",
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+  };
+}
+
+function mergeJournalEntry(a, b) {
+  if (!a) return b || null;
+  if (!b) return a || null;
+  const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
+  const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
+  const newerEntry = (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a;
+  const visibility = textPick?.visibility || newerEntry.visibility || "private";
+  return {
+    ...newerEntry,
+    text: textPick?.text || "",
+    finished: !!(a.finished || b.finished),
+    finishedAt: a.finishedAt || b.finishedAt || newerEntry.finishedAt || null,
+    visibility,
+    share: visibility === "shared" || !!(a.share || b.share),
+    private: !textPick,
+    ack: a.ack || b.ack ? mergeJournalAck(a.ack, b.ack) : undefined,
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+  };
+}
+
 function mergeAnswer(a, b) {
   if (!a) return b || null;
   if (!b) return a || null;
@@ -467,11 +503,7 @@ export function mergeState(local, remote) {
       else if (x.status === "answered" || y.status === "answered") base.status = base.status || "answered";
       return base;
     }),
-    journal: unionById(a.journal, b.journal, (x, y) => {
-      const base = mergeAnswer(x, y);
-      if (x.ack || y.ack) base.ack = mergeAnswer(x.ack, y.ack);
-      return base;
-    }).filter((j) => !j.removed),
+    journal: unionById(a.journal, b.journal, mergeJournalEntry).filter((j) => !j.removed),
     affirmations: unionById(a.affirmations, b.affirmations, (x, y) => newer(x, y)),
     closure: mergeClosure(a.closure, b.closure),
     schedule: mergeWorkNight(a.schedule, b.schedule),
@@ -705,11 +737,16 @@ export function stripForeignDrafts(state, viewer) {
   }
   copy.journal = (copy.journal || []).map((entry) => {
     const owner = entry.by || "tabby";
+    let next = entry;
     if (owner !== viewer && entry.text && (!entry.finished || entry.visibility === "private")) {
       const { text, ...rest } = entry;
-      return { ...rest, private: true };
+      next = { ...rest, private: true };
     }
-    return entry;
+    if (viewer !== "brandon" && next.ack?.text && !next.ack.finished) {
+      const { text, ...rest } = next.ack;
+      next = { ...next, ack: { ...rest, private: true } };
+    }
+    return next;
   });
   copy.questions = (copy.questions || []).map((q) => {
     const owner = writingOwner(q, "tabby");

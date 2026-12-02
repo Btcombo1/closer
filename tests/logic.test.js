@@ -25,7 +25,7 @@ import {
   describeNew,
   visibleFinishedIds,
 } from "../js/logic.js";
-import { encryptJson, decryptJson, sealForWire, unsealForTabby, unsealRecord, generateJournalKey, bytesToB64, b64ToBytes, utf8ToBytes, bytesToUtf8 } from "../js/crypto.js";
+import { encryptJson, decryptJson, sealForWire, unsealForTabby, unsealForAuthor, unsealRecord, generateJournalKey, bytesToB64, b64ToBytes, utf8ToBytes, bytesToUtf8 } from "../js/crypto.js";
 import { syncNow, cleanToken, explainSyncError, contentsPutBody, GITHUB_BRANCH, GITHUB_OWNER, GITHUB_REPO } from "../js/sync.js";
 
 test("eight weeks, one date and at least one rest each week", () => {
@@ -417,4 +417,84 @@ test("token cleanup and GitHub errors are specific", () => {
 
 test("todayISO uses the local calendar day", () => {
   assert.match(todayISO(new Date(2026, 10, 27, 12)), /^2026-11-27$/);
+});
+
+test("journal writes merge per entry and a sealed copy cannot erase text", () => {
+  const merged = mergeState(
+    {
+      journal: [
+        { id: "j1", by: "tabby", text: "morning from tabby", finished: true, visibility: "shared", updatedAt: 10 },
+        { id: "j2", by: "tabby", text: "evening from tabby", finished: true, visibility: "shared", updatedAt: 20 },
+      ],
+    },
+    {
+      journal: [
+        {
+          id: "j1",
+          by: "tabby",
+          text: "morning from tabby",
+          finished: true,
+          visibility: "shared",
+          updatedAt: 10,
+          ack: { text: "ack from brandon", finished: true, by: "brandon", updatedAt: 15 },
+        },
+      ],
+    }
+  );
+  const j1 = merged.journal.find((item) => item.id === "j1");
+  const j2 = merged.journal.find((item) => item.id === "j2");
+  assert.equal(j1.text, "morning from tabby");
+  assert.equal(j1.ack.text, "ack from brandon");
+  assert.equal(j1.ack.finished, true);
+  assert.equal(j2.text, "evening from tabby");
+  const wiped = mergeState(
+    { journal: [{ id: "j1", by: "tabby", finished: true, visibility: "shared", private: true, updatedAt: 50 }] },
+    { journal: [{ id: "j1", by: "tabby", text: "kept words", finished: true, visibility: "shared", updatedAt: 10 }] }
+  );
+  assert.equal(wiped.journal.find((item) => item.id === "j1").text, "kept words");
+  assert.equal(wiped.journal.find((item) => item.id === "j1").finished, true);
+  const draft = stripForeignDrafts(
+    {
+      journal: [
+        {
+          id: "j1",
+          by: "tabby",
+          text: "shared entry",
+          finished: true,
+          visibility: "shared",
+          ack: { text: "secret ack draft", finished: false, by: "brandon", updatedAt: 3 },
+        },
+      ],
+    },
+    "tabby"
+  );
+  assert.equal(draft.journal[0].text, "shared entry");
+  assert.equal(draft.journal[0].ack.text, undefined);
+  assert.equal(draft.journal[0].ack.private, true);
+});
+
+test("an unfinished acknowledgment is not readable on the wire", async () => {
+  const key = await generateJournalKey();
+  const sealed = await sealForWire(
+    {
+      journal: [
+        {
+          id: "j1",
+          by: "tabby",
+          text: "shared entry",
+          finished: true,
+          visibility: "shared",
+          updatedAt: 2,
+          ack: { text: "secret ack draft", finished: false, by: "brandon", updatedAt: 3 },
+        },
+      ],
+    },
+    key,
+    "brandon"
+  );
+  assert.equal(JSON.stringify(sealed).includes("secret ack draft"), false);
+  assert.equal(JSON.stringify(sealed).includes("shared entry"), true);
+  const opened = await unsealForAuthor(sealed, key, "brandon");
+  assert.equal(opened.journal[0].ack.text, "secret ack draft");
+  assert.equal(opened.journal[0].text, "shared entry");
 });

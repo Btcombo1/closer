@@ -29,7 +29,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/seed.html") {
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><body><script>
-      const names = ["closer-v8","closer-v9","closer-v10","closer-v11"];
+      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12"];
       Promise.all(names.map((name) => caches.open(name).then((cache) => cache.put("./old-" + name, new Response("old"))))).then(() => {
         const open = indexedDB.open("closer", 1);
         open.onupgradeneeded = () => {
@@ -263,8 +263,8 @@ try {
   const keptOld = await text(upPage);
   check(keptOld.includes("kept from an older phone"), "older saved words were wiped on upgrade");
   const keys = await upPage.evaluate(async () => caches.keys());
-  check(keys.includes("closer-v12"), `v12 cache missing (${keys.join(",")})`);
-  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11"].includes(name)), `stale cache kept (${keys.join(",")})`);
+  check(keys.includes("closer-v13"), `v13 cache missing (${keys.join(",")})`);
+  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12"].includes(name)), `stale cache kept (${keys.join(",")})`);
   await up.close();
 
   const guide = await phone("tabby", { guide: true });
@@ -321,7 +321,7 @@ try {
     await tapTargets(tabby.page, hash);
   }
   await tabby.page.goto(`${origin}/#/settings`);
-  check((await text(tabby.page)).includes("Version 12"), "Settings does not say Version 12");
+  check((await text(tabby.page)).includes("Version 13"), "Settings does not say Version 13");
   await tabby.page.goto(`${origin}/#/about`);
   check(/counselor/i.test(await text(tabby.page)), "counselor note missing");
 

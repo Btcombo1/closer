@@ -16,3 +16,5 @@ jobs:
       - run: npm test
       - run: node tests/qa-full.mjs samsung
       - run: node tests/qa-full.mjs pixel
+      - run: node tests/journal-sync.mjs samsung
+      - run: node tests/journal-sync.mjs pixel

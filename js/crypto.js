@@ -182,15 +182,20 @@ export async function sealForWire(state, authorKey, author = "tabby") {
 async function sealJournal(entry, author, key) {
   const owner = entry.by || "tabby";
   if (owner !== author) {
+    let next = entry;
     if ((!entry.finished || entry.visibility === "private") && entry.text) {
       const { text, ...rest } = entry;
-      return { ...rest, private: true };
+      next = { ...rest, private: true };
     }
-    if (entry.ack && !entry.ack.finished && entry.ack.text && author !== "brandon") {
-      const { text, ...rest } = entry.ack;
-      return { ...entry, ack: { ...rest, private: true } };
+    if (next.ack && !next.ack.finished && next.ack.text) {
+      if (author === "brandon") {
+        next = { ...next, ack: await sealJson(next.ack, { text: next.ack.text }, key, { finished: false, by: "brandon" }) };
+      } else {
+        const { text, ...rest } = next.ack;
+        next = { ...next, ack: { ...rest, private: true } };
+      }
     }
-    return entry;
+    return next;
   }
   let next = entry;
   if (!entry.finished && entry.text) {
