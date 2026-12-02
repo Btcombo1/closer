@@ -7,7 +7,7 @@ import { allIdeas, ideaById, LENGTHS, SETTINGS, WHEN_LABEL, LEADER_NOTE } from "
 import { allIdeas as justIdeas, INTRO as JUST_INTRO, PROMPTS as JUST_PROMPTS, LIST as JUST_LIST } from "./justus.js";
 import { INTRO as BE_INTRO, challengeFor, reconnectFor } from "./presence.js";
 
-const APP_VERSION = "13";
+const APP_VERSION = "14";
 
 const app = {
   settings: db.loadSettings(),
@@ -474,6 +474,14 @@ function finishedBadge(answer) {
   return `<p class="pill sage">Finished${when ? ` · ${esc(when)}` : ""} · read only</p>`;
 }
 
+function ownDelete(kind, attrs = {}) {
+  const bits = Object.entries(attrs)
+    .filter(([, value]) => value != null && value !== "")
+    .map(([key, value]) => `data-${key}="${esc(value)}"`)
+    .join(" ");
+  return `<button class="text-btn" type="button" data-action="ask-delete" data-kind="${esc(kind)}" ${bits}>Delete</button>`;
+}
+
 function answerEditor(dayId, who, answer, label, starters) {
   const mine = profile() === who;
   const view = logic.answerView(answer, profile(), who);
@@ -490,7 +498,8 @@ function answerEditor(dayId, who, answer, label, starters) {
     <textarea data-save="answer" data-day="${dayId}" data-who="${who}" ${done ? "readonly" : ""}>${esc(answer?.text || "")}</textarea>
   </label>
   ${done ? `<p class="quiet small">${cap(who === "tabby" ? "brandon" : "tabby")} can read this now.</p>` : `<p class="quiet small">Only you can see this until you tap I’m finished.</p>
-  <button class="primary full" type="button" data-action="finish" data-day="${dayId}" data-who="${who}">I’m finished</button>`}`;
+  <button class="primary full" type="button" data-action="finish" data-day="${dayId}" data-who="${who}">I’m finished</button>`}
+  ${mine && String(answer?.text || "").trim() && !answer?.removed ? ownDelete("answer", { day: dayId, who }) : ""}`;
 }
 
 function bothAnswers(def, rec) {
@@ -523,7 +532,8 @@ function partsBody(def, rec) {
       return `<label><strong>${esc(part.prompt)}</strong>
         ${finishedBadge(answer)}
         <textarea data-save="part" data-day="${def.id}" data-part="${part.id}" ${done ? "readonly" : ""}>${esc(answer?.text || "")}</textarea></label>
-        ${done ? "" : `<button class="primary full" type="button" data-action="finish-part" data-day="${def.id}" data-part="${part.id}">I’m finished</button>`}`;
+        ${done ? "" : `<button class="primary full" type="button" data-action="finish-part" data-day="${def.id}" data-part="${part.id}">I’m finished</button>`}
+        ${String(answer?.text || "").trim() && !answer?.removed ? ownDelete("part", { day: def.id, part: part.id }) : ""}`;
     })
     .join("");
 }
@@ -574,10 +584,11 @@ function exerciseBody(def, rec) {
   const lesson = (def.lesson || []).map((p) => `<p>${esc(p)}</p>`).join("");
   const examples = (def.examples || []).map((e) => `<p><strong>${esc(e.kind)}. </strong>${esc(e.text)}</p>`).join("");
   const editor = mine.finished
-    ? `<div class="note">${finishedBadge(mine)}<p><strong>Helping.</strong> ${nl(mine.helping)}</p><p><strong>Criticism.</strong> ${nl(mine.criticism)}</p></div>`
+    ? `<div class="note">${finishedBadge(mine)}<p><strong>Helping.</strong> ${nl(mine.helping)}</p><p><strong>Criticism.</strong> ${nl(mine.criticism)}</p>${ownDelete("exercise", { day: def.id })}</div>`
     : `${draftBadge()}<label>Your helping version<textarea data-save="ex" data-day="${def.id}" data-field="helping">${esc(mine.helping || "")}</textarea></label>
        <label>Your criticism version<textarea data-save="ex" data-day="${def.id}" data-field="criticism">${esc(mine.criticism || "")}</textarea></label>
-       <button class="primary full" type="button" data-action="finish-ex" data-day="${def.id}">I’m finished</button>`;
+       <button class="primary full" type="button" data-action="finish-ex" data-day="${def.id}">I’m finished</button>
+       ${String(mine.helping || mine.criticism || "").trim() ? ownDelete("exercise", { day: def.id }) : ""}`;
   let rate = "";
   if (revealed) {
     const other = profile() === "tabby" ? "brandon" : "tabby";
@@ -625,7 +636,7 @@ function affirmBody(def, rec) {
       (a) => `<div class="note"><p>${nl(a.text)}</p>${
         profile() === "tabby"
           ? `<button class="text-btn" type="button" data-action="save-aff" data-id="${a.id}">${a.saved ? "Saved" : "Save this"}</button>`
-          : ""
+          : ownDelete("affirmation", { id: a.id })
       }</div>`
     )
     .join("");
@@ -640,7 +651,7 @@ function ritualBody() {
   const c = app.state.closure || {};
   const field = (key, label, who) => {
     if (profile() !== who) return `<div class="note"><strong>${esc(label)}</strong><p>${nl(c[key] || "Waiting.")}</p></div>`;
-    return `<label>${esc(label)}<textarea data-save="closure" data-field="${key}">${esc(c[key] || "")}</textarea></label>`;
+    return `<label>${esc(label)}<textarea data-save="closure" data-field="${key}">${esc(c[key] || "")}</textarea></label>${String(c[key] || "").trim() ? ownDelete("closure", { field: key }) : ""}`;
   };
   return `${field("said", "What has been said", "tabby")}${field("released", "What I release, and what I do not", "tabby")}${field("brandonHeard", "What I heard, and what I am putting down", "brandon")}`;
 }
@@ -690,12 +701,13 @@ function viewDayRead(id) {
   const additions = (app.state.phaseSeals?.[def.phase]?.additions || [])
     .map((add) => {
       const owner = add.by || "tabby";
+      if (add.removed) return "";
       if (!add.finished && owner !== profile()) return `<div class="note"><p>${cap(owner)} is still writing.</p></div>`;
       if (!add.finished && owner === profile()) {
-        return `<div class="card">${draftBadge()}<p>${nl(add.text || "")}</p><button class="primary full" type="button" data-action="finish-add" data-phase="${def.phase}" data-id="${add.id}">I’m finished</button></div>`;
+        return `<div class="card">${draftBadge()}<p>${nl(add.text || "")}</p><button class="primary full" type="button" data-action="finish-add" data-phase="${def.phase}" data-id="${add.id}">I’m finished</button>${ownDelete("addition", { phase: def.phase, id: add.id })}</div>`;
       }
       if (!add.text) return "";
-      return `<div class="note">${finishedBadge(add)}<p>${nl(add.text)}</p></div>`;
+      return `<div class="note">${finishedBadge(add)}<p>${nl(add.text)}</p>${owner === profile() ? ownDelete("addition", { phase: def.phase, id: add.id }) : ""}</div>`;
     })
     .join("");
   return `<div class="view" data-day="${def.id}">${back}<h1>${esc(def.title)}</h1><div class="card">${readAnswers(def, rec)}</div>${additions}${addMoreBox(def.phase)}${leftCard(def, rec)}</div>`;
@@ -716,7 +728,7 @@ function readAnswers(def, rec) {
     .map((who) => {
       const view = logic.answerView(rec[who], profile(), who);
       if (view.state !== "visible") return "";
-      return `<p><strong>${cap(who)}</strong><br>${nl(view.text)}</p>`;
+      return `<p><strong>${cap(who)}</strong><br>${nl(view.text)}</p>${who === profile() && String(view.text || "").trim() ? ownDelete("answer", { day: def.id, who }) : ""}`;
     })
     .join("");
   return blocks || "<p>Kept, quietly.</p>";
@@ -733,8 +745,9 @@ function viewWords() {
 
 function viewAsk() {
   const mine = profile() === "tabby";
-  const draft = (app.state.questions || []).find((q) => (q.author || "tabby") === "tabby" && !q.finished && (mine || q.text));
+  const draft = (app.state.questions || []).find((q) => (q.author || "tabby") === "tabby" && !q.finished && !q.removed && (mine || q.text));
   const list = [...(app.state.questions || [])].reverse().filter((q) => {
+    if (q.removed) return false;
     if (!q.finished && (q.author || "tabby") !== profile()) return false;
     if (q.private && !q.text && (q.author || "tabby") !== profile()) return false;
     if (!q.finished && q === draft) return false;
@@ -745,31 +758,35 @@ function viewAsk() {
       <label>Ask anything<textarea data-save="ask-live" data-id="${esc(draft?.id || "")}" placeholder="What I still need to know is…">${esc(draft?.text || "")}</textarea></label>
       <label class="check"><input data-save="ask-incident" data-id="${esc(draft?.id || "")}" type="checkbox" ${draft?.aboutIncident ? "checked" : ""}> <span>This is about the incident</span></label>
       <p class="quiet small">Autosaved. Brandon cannot see this until you mark it finished.</p>
-      <button class="primary" type="button" data-action="finish-ask" data-id="${esc(draft?.id || "")}">I’m finished</button></div>`
+      <button class="primary" type="button" data-action="finish-ask" data-id="${esc(draft?.id || "")}">I’m finished</button>
+      ${ownDelete("ask", { id: draft?.id || "" })}</div>`
     : `<p class="quiet">Questions appear here after Tabby marks them finished. Your reply stays a draft until you do the same.</p>`;
   const rows = list
     .map((q) => {
       const label = q.text || (q.locked ? "This draft needs your backup code." : "Draft");
       const state = q.finished ? "Finished" : "Draft";
-      return `<button class="list-btn" type="button" data-go="#/ask/${q.id}"><strong>${esc(label)}</strong><br><small>${state}${q.aboutIncident && q.finished ? " · incident" : ""}</small></button>`;
+      const mineRow = (q.author || "tabby") === profile();
+      return `<article class="card"><button class="list-btn" type="button" data-go="#/ask/${q.id}"><strong>${esc(label)}</strong><br><small>${state}${q.aboutIncident && q.finished ? " · incident" : ""}</small></button>${mineRow ? ownDelete("ask", { id: q.id }) : ""}</article>`;
     })
     .join("");
-  return `<div class="view"><h1>Ask Brandon</h1><p class="quiet">This stays outside the daily step. A question stays yours alone until you mark it finished.</p>${form}${rows || `<div class="card"><p>No finished questions yet.</p></div>`}</div>`;
+  const phoneName = profile() === "brandon" ? "Brandon" : "Tabby";
+  return `<div class="view"><h1>Ask Brandon</h1><p class="quiet small">This phone is ${esc(phoneName)}.</p><p class="quiet">This stays outside the daily step. A question stays yours alone until you mark it finished.</p>${form}${rows || `<div class="card"><p>No finished questions yet.</p></div>`}</div>`;
 }
 
 function viewThread(id) {
-  const q = (app.state.questions || []).find((item) => item.id === id);
+  const q = (app.state.questions || []).find((item) => item.id === id && !item.removed);
   if (!q) return `<div class="view"><p>That question is not here.</p></div>`;
   const qOwner = q.author || "tabby";
   if (qOwner !== profile() && !q.finished) {
     return `<div class="view"><button class="text-btn" type="button" data-go="#/ask">All questions</button><h1>Still a draft</h1><p>You will see this when it is marked finished.</p></div>`;
   }
   const thread = (q.thread || [])
-    .filter((m) => m.finished || (m.author || (m.role === "answer" ? "brandon" : "tabby")) === profile())
+    .filter((m) => !m.removed && (m.finished || (m.author || (m.role === "answer" ? "brandon" : "tabby")) === profile()))
     .map((m) => {
       const who = m.author || (m.role === "answer" ? "brandon" : "tabby");
       if (!m.finished && who !== profile()) return "";
-      return `<div class="note"><strong>${cap(who)}</strong>${m.finished ? finishedBadge(m) : draftBadge()}<p>${nl(m.text || "")}</p></div>`;
+      const mineMsg = who === profile();
+      return `<div class="note"><strong>${cap(who)}</strong>${m.finished ? finishedBadge(m) : draftBadge()}<p>${nl(m.text || "")}</p>${mineMsg && String(m.text || "").trim() ? ownDelete("reply", { id: q.id, mid: m.id }) : ""}</div>`;
     })
     .join("");
   const mineDraft = (q.thread || []).find((m) => (m.author || (m.role === "answer" ? "brandon" : "tabby")) === profile() && !m.finished);
@@ -777,10 +794,12 @@ function viewThread(id) {
   const box = canReply
     ? `<div class="card">${draftBadge()}<textarea data-save="reply-live" data-id="${q.id}" data-mid="${esc(mineDraft?.id || "")}" placeholder="${profile() === "brandon" ? "The honest answer is…" : "A follow-up, if you want one"}">${esc(mineDraft?.text || "")}</textarea>
       <button class="primary" type="button" data-action="finish-reply" data-id="${q.id}" data-mid="${esc(mineDraft?.id || "")}">I’m finished</button>
+      ${ownDelete("reply", { id: q.id, mid: mineDraft?.id || "" })}
       ${profile() === "tabby" ? `<button class="ghost" type="button" data-action="close-q" data-id="${q.id}">This feels answered</button>` : ""}</div>`
     : "";
   const title = q.finished || qOwner === profile() ? q.text || "Question" : "Question";
-  return `<div class="view"><button class="text-btn" type="button" data-go="#/ask">All questions</button><h1>${esc(title)}</h1>${q.finished ? finishedBadge(q) : draftBadge()}${thread}${box}</div>`;
+  const ownQuestion = qOwner === profile() ? ownDelete("ask", { id: q.id }) : "";
+  return `<div class="view"><button class="text-btn" type="button" data-go="#/ask">All questions</button><h1>${esc(title)}</h1>${q.finished ? finishedBadge(q) : draftBadge()}${ownQuestion}${thread}${box}</div>`;
 }
 
 function entrySyncLine(updatedAt) {
@@ -804,12 +823,14 @@ function whenLabel(stamp) {
 function journalAckBlock(entry, who) {
   const ack = entry.ack;
   if (who === "brandon" && entry.finished && entry.visibility === "shared" && entry.text) {
-    if (ack?.finished) {
-      return `<div class="note"><strong>You</strong>${finishedBadge(ack)}<p>${nl(ack.text || "")}</p><p class="quiet">You’re done with this one. ${ack.text ? "Tabby can read it." : "Waiting on this phone to send it."}</p><p class="sync-line">${esc(entrySyncLine(ack.updatedAt || entry.updatedAt))}</p></div>`;
+    if (ack?.finished && !ack.removed) {
+      return `<div class="note"><strong>You</strong>${finishedBadge(ack)}<p>${nl(ack.text || "")}</p><p class="quiet">You’re done with this one. ${ack.text ? "Tabby can read it." : "Waiting on this phone to send it."}</p><p class="sync-line">${esc(entrySyncLine(ack.updatedAt || entry.updatedAt))}</p>${ownDelete("journal-ack", { id: entry.id })}</div>`;
     }
-    return `${draftBadge()}<p class="quiet">Your response. Tabby cannot see it until you tap I’m finished.</p><textarea data-save="journal-ack" data-id="${entry.id}">${esc(ack?.text || "")}</textarea><p class="sync-line">${esc(entrySyncLine(ack?.updatedAt))}</p><button class="primary full" type="button" data-action="finish-ack" data-id="${entry.id}">I’m finished</button>`;
+    if (ack?.removed) return "";
+    return `${draftBadge()}<p class="quiet">Your response. Tabby cannot see it until you tap I’m finished.</p><textarea data-save="journal-ack" data-id="${entry.id}">${esc(ack?.text || "")}</textarea><p class="sync-line">${esc(entrySyncLine(ack?.updatedAt))}</p><button class="primary full" type="button" data-action="finish-ack" data-id="${entry.id}">I’m finished</button>${String(ack?.text || "").trim() ? ownDelete("journal-ack", { id: entry.id }) : ""}`;
   }
-  if (ack?.finished && ack.text) {
+    if (ack?.removed) return "";
+    if (ack?.finished && ack.text) {
     return `<div class="note"><strong>Brandon</strong>${finishedBadge(ack)}<p>${nl(ack.text)}</p><p class="sync-line">${esc(entrySyncLine(ack.updatedAt || entry.updatedAt))}</p></div>`;
   }
   if (ack && !ack.finished && who !== "brandon") {
@@ -838,9 +859,9 @@ function findEntries() {
           : "Shared.";
     const preview = (mine || state === "Shared") && entry.text ? `<p>${nl(String(entry.text).slice(0, 180))}</p>` : "";
     items.push(
-      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p></article>`
+      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p>${mine ? ownDelete("journal", { id: entry.id }) : ""}</article>`
     );
-    if (!entry.ack) continue;
+    if (!entry.ack || entry.ack.removed) continue;
     const ackState = entry.ack.finished ? (entry.ack.text ? "Shared" : "Private") : "Draft";
     if (who !== "brandon" && ackState === "Draft") {
       items.push(`<article class="card find-entry"><p><strong>Brandon</strong> · ${esc(whenLabel(entry.ack.updatedAt || entry.updatedAt))} · Draft</p><p class="quiet small">Still a draft. You cannot see it yet.</p></article>`);
@@ -866,7 +887,8 @@ function viewJournal() {
       <label>Get it all out<textarea data-save="journal-live" data-id="${esc(draft?.id || "")}">${esc(draft?.text || "")}</textarea></label>
       <label class="check"><input data-save="journal-share" data-id="${esc(draft?.id || "")}" type="checkbox" ${draft?.share ? "checked" : ""}> <span>Share with Brandon after I mark this finished</span></label>
       ${draft?.updatedAt ? `<p class="sync-line">${esc(entrySyncLine(draft.updatedAt))}</p>` : ""}
-      <button class="primary full" type="button" data-action="finish-journal" data-id="${esc(draft?.id || "")}">I’m finished</button></div>`
+      <button class="primary full" type="button" data-action="finish-journal" data-id="${esc(draft?.id || "")}">I’m finished</button>
+      ${ownDelete("journal", { id: draft?.id || "" })}</div>`
       : `<p class="quiet">You see an entry only after Tabby marks it finished and chooses to share it. Your response stays yours until you tap I’m finished.</p>`;
   const rows = (app.state.journal || [])
     .filter((e) => !e.removed && e !== draft)
@@ -879,7 +901,7 @@ function viewJournal() {
       const text = e.text || (e.locked ? "This draft needs the backup code in Settings." : "");
       if (!text && !mine) return "";
       const state = entryStateName(e);
-      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${journalAckBlock(e, who)}</article>`;
+      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${mine ? ownDelete("journal", { id: e.id }) : ""}${journalAckBlock(e, who)}</article>`;
     })
     .join("");
   const shared = (app.state.journal || []).filter((e) => !e.removed && e.finished && e.visibility === "shared" && e.text);
@@ -1032,7 +1054,11 @@ function viewCalDay(iso) {
   const items = logic.calendarItems(iso, app.state, DAYS);
   const photos = (app.state.photos || []).filter((p) => p.on === iso || items.some((i) => i.type === "photo" && i.id === p.id));
   const list = items
-    .map((item) => `<article class="card"><p class="kicker">${esc(item.type)}</p><h2>${esc(item.title)}</h2>${item.type === "event" ? `<button class="ghost" type="button" data-action="edit-event" data-id="${item.id}">Edit</button><button class="text-btn" type="button" data-action="delete-event" data-id="${item.id}">Delete</button>` : ""}<p>${esc(item.detail || "")}</p></article>`)
+    .map((item) => {
+      const own = !item.by || item.by === profile();
+      const del = own && (item.type === "event" || item.type === "goal") ? ownDelete(item.type === "goal" ? "goal" : "event", { id: item.id }) : "";
+      return `<article class="card"><p class="kicker">${esc(item.type)}</p><h2>${esc(item.title)}</h2>${item.type === "event" ? `<button class="ghost" type="button" data-action="edit-event" data-id="${item.id}">Edit</button>` : ""}${del}<p>${esc(item.detail || "")}</p></article>`;
+    })
     .join("");
   const shots = photos
     .map((p) => `<figure class="shot">${app.photoUrls[p.id] ? `<img alt="" src="${app.photoUrls[p.id]}">` : ""}<p>${esc(p.caption || "Photo")}</p></figure>`)
@@ -1092,7 +1118,7 @@ function viewGoals() {
   const open = (app.state.goals || []).filter((g) => !g.removed && !g.done);
   const done = (app.state.goals || []).filter((g) => !g.removed && g.done);
   const cards = open.map((goal) => goalCard(goal)).join("");
-  const finished = done.map((goal) => `<article class="card"><h2>${esc(goal.title)}</h2><p class="quiet">Done${goal.doneBy ? ` · ${esc(cap(goal.doneBy))}` : ""}</p></article>`).join("");
+  const finished = done.map((goal) => `<article class="card"><h2>${esc(goal.title)}</h2><p class="quiet">Done${goal.doneBy ? ` · ${esc(cap(goal.doneBy))}` : ""}</p>${goal.by === profile() ? ownDelete("goal", { id: goal.id }) : ""}</article>`).join("");
   return `<div class="view"><h1>Goals</h1>
     <p class="quiet">Either of you can add one. A date goes on the calendar only after you both agree.</p>
     <button class="primary full" type="button" data-action="open-goal">+ Add</button>
@@ -1137,7 +1163,7 @@ function goalCard(goal) {
     ? `<label>Date<input id="goal-date" type="date" value="${esc(proposal?.iso || logic.todayISO())}"></label><p id="form-error" class="form-error" role="alert"></p><div class="composer-actions"><button class="primary" type="button" data-action="save-proposal" data-id="${goal.id}">Suggest this date</button></div>`
     : showSuggest ? `<button class="text-btn" type="button" data-action="open-counter" data-id="${goal.id}">Suggest a date</button>` : "";
   return `<article class="card"><h2>${esc(goal.title)}</h2>${goal.note ? `<p>${esc(goal.note)}</p>` : ""}<p class="quiet">Added by ${esc(who)}</p>${ask}${counter}
-    <button class="ghost" type="button" data-action="done-goal" data-id="${goal.id}">Mark done</button></article>`;
+    <button class="ghost" type="button" data-action="done-goal" data-id="${goal.id}">Mark done</button>${goal.by === profile() ? ownDelete("goal", { id: goal.id }) : ""}</article>`;
 }
 
 function viewMore() {
@@ -1179,8 +1205,8 @@ function viewTimeline() {
   for (let y = 2018; y <= 2026; y++) years.push(y);
   const body = years
     .map((year) => {
-      const events = (app.state.timeline || []).filter((e) => Number(e.year) === year);
-      const cards = events.map((e) => `<article class="card"><p class="small">${esc(e.kind)} · ${esc(e.by)}</p><p>${nl(e.text)}</p></article>`).join("");
+      const events = (app.state.timeline || []).filter((e) => Number(e.year) === year && !e.removed);
+      const cards = events.map((e) => `<article class="card"><p class="small">${esc(e.kind)} · ${esc(e.by)}</p><p>${nl(e.text)}</p>${e.by === profile() ? ownDelete("timeline", { id: e.id }) : ""}</article>`).join("");
       return `<section><h2>${year}</h2>${year === 2018 ? `<p class="quiet">Together since April 2018.</p>` : ""}${year === 2020 ? `<p class="quiet">Married November 21, 2020.</p>` : ""}${cards}
         <button class="ghost" type="button" data-action="add-memory" data-year="${year}">Add a memory</button></section>`;
     })
@@ -1194,7 +1220,7 @@ function viewProjects() {
   const list = (lane) =>
     (app.state.projects || [])
       .filter((p) => p.lane === lane && !p.removed)
-      .map((p) => `<article class="card"><strong>${esc(p.title)}</strong><p>${esc(p.note || "")}</p></article>`)
+      .map((p) => `<article class="card"><strong>${esc(p.title)}</strong><p>${esc(p.note || "")}</p>${!p.by || p.by === profile() ? ownDelete("project", { id: p.id }) : ""}</article>`)
       .join("") || `<p class="quiet">Empty, on purpose.</p>`;
   return `<div class="view"><h1>One project at a time</h1>
     <p class="lede">The limit is how you protect the family and still leave room for what matters. It is not “you can’t do anything.” Next and Someday stay alive.</p>
@@ -1207,9 +1233,9 @@ function viewKeepsake() {
   const c = app.state.closure || {};
   const lines = (app.state.affirmations || []).filter((a) => a.saved && a.text);
   return `<div class="view"><h1>Keepsake</h1>
-    <article class="card"><h2>What was said</h2><p>${nl(c.said || "This fills in as you close the chapter.")}</p></article>
-    <article class="card"><h2>Released, and not yet</h2><p>${nl(c.released || "")}</p></article>
-    <article class="card"><h2>What Brandon is putting down</h2><p>${nl(c.brandonHeard || "")}</p></article>
+    <article class="card"><h2>What was said</h2><p>${nl(c.said || "This fills in as you close the chapter.")}</p>${profile() === "tabby" && String(c.said || "").trim() ? ownDelete("closure", { field: "said" }) : ""}</article>
+    <article class="card"><h2>Released, and not yet</h2><p>${nl(c.released || "")}</p>${profile() === "tabby" && String(c.released || "").trim() ? ownDelete("closure", { field: "released" }) : ""}</article>
+    <article class="card"><h2>What Brandon is putting down</h2><p>${nl(c.brandonHeard || "")}</p>${profile() === "brandon" && String(c.brandonHeard || "").trim() ? ownDelete("closure", { field: "brandonHeard" }) : ""}</article>
     <article class="card"><h2>Saved words</h2>${lines.map((a) => `<p>${nl(a.text)}</p>`).join("") || `<p class="quiet">None saved yet.</p>`}</article>
     ${c.tabbyClosed && c.brandonClosed ? `<p class="pill sage">You both marked this chapter closed</p>` : `<p class="quiet">Each of you marks this on your own phone, whenever you are ready.</p>`}
   </div>`;
@@ -1334,6 +1360,12 @@ function onInput(event) {
   if (el.dataset.save === "answer") {
     const rec = dayRec(el.dataset.day);
     if (rec[el.dataset.who]?.finished) return;
+    if (rec[el.dataset.who]?.removed) {
+      if (!String(el.value || "").trim()) return;
+      rec[el.dataset.who] = { text: el.value, updatedAt: Date.now(), finished: false };
+      scheduleSave();
+      return;
+    }
     rec[el.dataset.who] = { ...(rec[el.dataset.who] || {}), text: el.value, updatedAt: Date.now(), finished: false };
     scheduleSave();
   }
@@ -1533,6 +1565,8 @@ function handle(action, btn) {
     scheduleSave();
     render();
   }
+  if (action === "ask-delete") askDelete(btn);
+  if (action === "confirm-delete") runFinish(confirmDelete());
   if (action === "finish-journal") runFinish(finishJournal(btn.dataset.id));
   if (action === "finish-ack") runFinish(finishAck(btn.dataset.id));
   if (action === "finish-ask") runFinish(finishAsk(btn.dataset.id));
@@ -1586,7 +1620,7 @@ function handle(action, btn) {
   }
   if (action === "save-event") saveEvent();
   if (action === "edit-event") editEvent(btn.dataset.id);
-  if (action === "delete-event") deleteEvent(btn.dataset.id);
+  if (action === "delete-event") askDelete(btn);
   if (action === "open-shift") {
     app.composer = "shift";
     app.shiftDraft = { weekdays: [], start: "", end: "", from: logic.DAY_SHIFT_FROM, until: "", id: "" };
@@ -1856,7 +1890,7 @@ function bindJournalDraft(entry) {
 }
 
 function ensureJournalDraft(id) {
-  let entry = id ? (app.state.journal || []).find((item) => item.id === id) : null;
+  let entry = id ? (app.state.journal || []).find((item) => item.id === id && !item.removed) : null;
   if (!entry) {
     entry = (app.state.journal || []).find((item) => (item.by || "tabby") === profile() && !item.finished && !item.removed);
   }
@@ -1869,7 +1903,7 @@ function ensureJournalDraft(id) {
 }
 
 function ensureAskDraft(id) {
-  let q = (app.state.questions || []).find((item) => item.id === id);
+  let q = (app.state.questions || []).find((item) => item.id === id && !item.removed);
   if (!q) {
     q = { id: logic.newId("q"), author: "tabby", text: "", aboutIncident: false, status: "draft", finished: false, at: Date.now(), updatedAt: Date.now(), thread: [] };
     app.state.questions.push(q);
@@ -1898,7 +1932,7 @@ function ensureReplyDraft(qid, mid) {
 }
 
 async function finishJournal(id) {
-  const entry = (app.state.journal || []).find((item) => item.id === id) || (app.state.journal || []).find((item) => (item.by || "tabby") === profile() && !item.finished);
+  const entry = (app.state.journal || []).find((item) => item.id === id && !item.removed) || (app.state.journal || []).find((item) => (item.by || "tabby") === profile() && !item.finished && !item.removed);
   if (!entry) {
     app.banner = "There's nothing to finish yet. Write a few words, then tap I’m finished.";
     render();
@@ -2179,15 +2213,218 @@ function editEvent(id) {
   render();
 }
 
-function deleteEvent(id) {
-  const found = (app.state.events || []).find((item) => item.id === id);
-  if (!found) return;
-  found.removed = true;
-  found.updatedAt = Date.now();
-  app.editingEvent = "";
-  app.composer = "";
-  scheduleSave();
+function askDelete(btn) {
+  app.pendingDelete = {
+    kind: btn.dataset.kind || (btn.dataset.action === "delete-event" ? "event" : ""),
+    id: btn.dataset.id || "",
+    day: btn.dataset.day || "",
+    who: btn.dataset.who || "",
+    part: btn.dataset.part || "",
+    phase: btn.dataset.phase || "",
+    field: btn.dataset.field || "",
+    mid: btn.dataset.mid || "",
+  };
+  app.sheet = `<div class="sheet"><div class="panel"><p>Delete this entry? This can't be undone.</p><button class="primary full" type="button" data-action="confirm-delete">Delete</button><button class="ghost full" type="button" data-action="close-sheet">Keep</button></div></div>`;
   render();
+}
+
+function markRemoved(record) {
+  const when = Date.now();
+  record.removed = true;
+  record.removedAt = when;
+  record.updatedAt = when;
+  record.text = "";
+  record.title = "";
+  record.note = "";
+  record.helping = "";
+  record.criticism = "";
+  record.finished = false;
+  delete record.ct;
+  delete record.iv;
+  record.private = false;
+  return record;
+}
+
+function owns(record, fallback) {
+  const owner = record?.by || record?.author || fallback;
+  return owner === profile();
+}
+
+async function confirmDelete() {
+  const pending = app.pendingDelete;
+  app.pendingDelete = null;
+  app.sheet = null;
+  if (!pending?.kind) return;
+  const who = profile();
+  let changed = false;
+  if (pending.kind === "journal") {
+    let entry = (app.state.journal || []).find((item) => item.id === pending.id && !item.removed);
+    if (!entry) entry = (app.state.journal || []).find((item) => (item.by || "tabby") === who && !item.finished && !item.removed);
+    const typed = boxValue('textarea[data-save="journal-live"]');
+    if (!entry && typed && who === "tabby") entry = ensureJournalDraft(pending.id);
+    if (entry && typed && !entry.finished) entry.text = typed;
+    if (!entry || !owns(entry, "tabby")) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(entry);
+    if (entry.ack) markRemoved(entry.ack);
+    changed = true;
+  } else if (pending.kind === "journal-ack") {
+    const entry = (app.state.journal || []).find((item) => item.id === pending.id && !item.removed);
+    if (!entry || who !== "brandon") {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    entry.ack = entry.ack || { by: "brandon" };
+    const typed = boxValue(`textarea[data-save="journal-ack"][data-id="${pending.id}"]`);
+    if (typed && !entry.ack.finished) entry.ack.text = typed;
+    markRemoved(entry.ack);
+    entry.ack.by = "brandon";
+    entry.updatedAt = entry.ack.updatedAt;
+    changed = true;
+  } else if (pending.kind === "ask") {
+    let q = (app.state.questions || []).find((item) => item.id === pending.id && !item.removed);
+    if (!q) q = (app.state.questions || []).find((item) => (item.author || "tabby") === who && !item.finished && !item.removed);
+    const typed = boxValue('textarea[data-save="ask-live"]');
+    if (!q && typed) q = ensureAskDraft(pending.id);
+    if (q && typed && !q.finished) q.text = typed;
+    if (!q || !owns(q, "tabby")) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(q);
+    for (const msg of q.thread || []) markRemoved(msg);
+    changed = true;
+  } else if (pending.kind === "reply") {
+    const q = (app.state.questions || []).find((item) => item.id === pending.id && !item.removed);
+    const mid = pending.mid || document.querySelector(`textarea[data-save="reply-live"][data-id="${pending.id}"]`)?.dataset.mid;
+    const msg = q?.thread?.find((item) => item.id === mid && !item.removed) || q?.thread?.find((item) => (item.author || (item.role === "answer" ? "brandon" : "tabby")) === who && !item.finished && !item.removed);
+    if (!q || !msg || !owns(msg, who)) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    const typed = boxValue(`textarea[data-save="reply-live"][data-id="${pending.id}"]`);
+    if (typed && !msg.finished) msg.text = typed;
+    markRemoved(msg);
+    changed = true;
+  } else if (pending.kind === "answer") {
+    if (pending.who !== who) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    const rec = dayRec(pending.day);
+    if (!rec[who]) {
+      render();
+      return;
+    }
+    markRemoved(rec[who]);
+    changed = true;
+  } else if (pending.kind === "part") {
+    if (who !== "tabby") {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    const rec = dayRec(pending.day);
+    const part = rec.parts?.[pending.part]?.tabby;
+    if (!part) {
+      render();
+      return;
+    }
+    markRemoved(part);
+    changed = true;
+  } else if (pending.kind === "exercise") {
+    const side = dayRec(pending.day).exercise?.[who];
+    if (!side) {
+      render();
+      return;
+    }
+    markRemoved(side);
+    changed = true;
+  } else if (pending.kind === "closure") {
+    const field = pending.field;
+    const owner = field === "brandonHeard" ? "brandon" : "tabby";
+    if (who !== owner) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    const when = Date.now();
+    app.state.closure = app.state.closure || {};
+    app.state.closure.removed = app.state.closure.removed || {};
+    app.state.closure.removed[field] = when;
+    app.state.closure[field] = "";
+    app.state.closure[`${field}At`] = when;
+    changed = true;
+  } else if (pending.kind === "addition") {
+    const add = app.state.phaseSeals?.[pending.phase]?.additions?.find((item) => item.id === pending.id && !item.removed);
+    if (!add || !owns(add, "tabby")) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(add);
+    changed = true;
+  } else if (pending.kind === "goal") {
+    const goal = (app.state.goals || []).find((item) => item.id === pending.id && !item.removed);
+    if (!goal || !owns(goal, who)) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(goal);
+    changed = true;
+  } else if (pending.kind === "event") {
+    const event = (app.state.events || []).find((item) => item.id === pending.id && !item.removed);
+    if (!event || (event.by && event.by !== who)) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(event);
+    changed = true;
+  } else if (pending.kind === "timeline") {
+    const memory = (app.state.timeline || []).find((item) => item.id === pending.id && !item.removed);
+    if (!memory || !owns(memory, who)) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(memory);
+    changed = true;
+  } else if (pending.kind === "project") {
+    const project = (app.state.projects || []).find((item) => item.id === pending.id && !item.removed);
+    if (!project || (project.by && project.by !== who)) {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    markRemoved(project);
+    changed = true;
+  } else if (pending.kind === "affirmation") {
+    if (who !== "brandon") {
+      app.banner = "You can delete only your own entry.";
+      render();
+      return;
+    }
+    const line = (app.state.affirmations || []).find((item) => item.id === pending.id && !item.removed);
+    if (!line) {
+      render();
+      return;
+    }
+    markRemoved(line);
+    changed = true;
+  }
+  if (!changed) return;
+  markEdit();
+  app.banner = navigator.onLine ? "Deleted." : "Deleted. Saved on this phone. Not sent yet.";
+  await saveAndSync();
 }
 
 function readShiftDraft() {
@@ -2665,6 +2902,7 @@ document.body.addEventListener("pointerdown", (event) => {
 document.body.addEventListener("click", (event) => {
   if (event.target.closest("[data-action='close-sheet']")) {
     app.sheet = null;
+    app.pendingDelete = null;
     render();
     return;
   }

@@ -473,6 +473,35 @@ test("journal writes merge per entry and a sealed copy cannot erase text", () =>
   assert.equal(draft.journal[0].ack.private, true);
 });
 
+test("a deleted entry stays deleted when the other phone still has the old copy", () => {
+  const older = {
+    journal: [{ id: "j1", by: "tabby", text: "bring this back", finished: true, visibility: "shared", updatedAt: 10 }],
+    questions: [{ id: "q1", author: "tabby", text: "just ask this", finished: true, updatedAt: 10, thread: [{ id: "m1", author: "brandon", text: "his reply", finished: true, updatedAt: 12 }] }],
+    events: [{ id: "e1", title: "School pickup", note: "a note", by: "brandon", updatedAt: 10 }],
+    goals: [{ id: "g1", title: "Paint the porch", note: "soon", by: "brandon", updatedAt: 10 }],
+    days: { w1d1: { brandon: { text: "his step words", finished: true, updatedAt: 10 } } },
+  };
+  const deleted = {
+    journal: [{ id: "j1", by: "tabby", removed: true, removedAt: 30, updatedAt: 30, text: "" }],
+    questions: [{ id: "q1", author: "tabby", removed: true, removedAt: 30, updatedAt: 30, text: "", thread: [] }],
+    events: [{ id: "e1", by: "brandon", removed: true, removedAt: 30, updatedAt: 30, title: "", note: "" }],
+    goals: [{ id: "g1", by: "brandon", removed: true, removedAt: 30, updatedAt: 30, title: "", note: "" }],
+    days: { w1d1: { brandon: { removed: true, removedAt: 30, updatedAt: 30, text: "" } } },
+  };
+  const merged = mergeState(older, deleted);
+  const again = mergeState(merged, older);
+  assert.equal(again.journal.find((item) => item.id === "j1").removed, true);
+  assert.equal(again.journal.find((item) => item.id === "j1").text, "");
+  assert.equal(again.questions.find((item) => item.id === "q1").text, "");
+  assert.equal(JSON.stringify(again.questions).includes("just ask this"), false);
+  assert.equal(JSON.stringify(again.questions).includes("his reply"), false);
+  assert.equal(again.events.find((item) => item.id === "e1").removed, true);
+  assert.equal(again.events.find((item) => item.id === "e1").title || "", "");
+  assert.equal(again.goals.find((item) => item.id === "g1").title || "", "");
+  assert.equal(again.days.w1d1.brandon.text || "", "");
+  assert.equal(again.days.w1d1.brandon.removed, true);
+});
+
 test("an unfinished acknowledgment is not readable on the wire", async () => {
   const key = await generateJournalKey();
   const sealed = await sealForWire(

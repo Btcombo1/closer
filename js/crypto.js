@@ -1,5 +1,7 @@
 /** PBKDF2 + AES-GCM. Secrets stay on the device. The repo only holds ciphertext. */
 
+import { tombstone } from "./logic.js";
+
 export const ITERATIONS = 120000;
 
 export function bytesToB64(bytes) {
@@ -115,6 +117,7 @@ function withoutSecrets(record, sealed, extra = {}) {
 
 async function sealAnswer(answer, key) {
   if (!answer) return answer;
+  if (answer.removed) return tombstone(answer);
   if (answer.finished) {
     return {
       text: answer.text,
@@ -155,7 +158,9 @@ export async function sealForWire(state, authorKey, author = "tabby") {
         }
       }
     }
-    if (day?.exercise?.[author] && !day.exercise[author].finished && (day.exercise[author].helping || day.exercise[author].criticism)) {
+    if (day?.exercise?.[author]?.removed) {
+      day.exercise[author] = tombstone(day.exercise[author]);
+    } else if (day?.exercise?.[author] && !day.exercise[author].finished && (day.exercise[author].helping || day.exercise[author].criticism)) {
       const side = day.exercise[author];
       day.exercise[author] = await sealJson(side, { helping: side.helping || "", criticism: side.criticism || "" }, authorKey, { finished: false });
     }
@@ -180,6 +185,7 @@ export async function sealForWire(state, authorKey, author = "tabby") {
 }
 
 async function sealJournal(entry, author, key) {
+  if (entry.removed) return tombstone(entry);
   const owner = entry.by || "tabby";
   if (owner !== author) {
     let next = entry;
@@ -187,7 +193,9 @@ async function sealJournal(entry, author, key) {
       const { text, ...rest } = entry;
       next = { ...rest, private: true };
     }
-    if (next.ack && !next.ack.finished && next.ack.text) {
+    if (next.ack?.removed) {
+      next = { ...next, ack: tombstone(next.ack) };
+    } else if (next.ack && !next.ack.finished && next.ack.text) {
       if (author === "brandon") {
         next = { ...next, ack: await sealJson(next.ack, { text: next.ack.text }, key, { finished: false, by: "brandon" }) };
       } else {
@@ -213,7 +221,9 @@ async function sealJournal(entry, author, key) {
       visibility: "private",
     });
   }
-  if (author === "brandon" && next.ack && !next.ack.finished && next.ack.text) {
+  if (next.ack?.removed) {
+    next = { ...next, ack: tombstone(next.ack) };
+  } else if (author === "brandon" && next.ack && !next.ack.finished && next.ack.text) {
     const ack = next.ack;
     next = { ...next, ack: await sealJson(ack, { text: ack.text }, key, { finished: false, by: "brandon" }) };
   }
@@ -221,6 +231,7 @@ async function sealJournal(entry, author, key) {
 }
 
 async function sealQuestion(q, author, key) {
+  if (q.removed) return { ...tombstone(q), thread: (q.thread || []).map((m) => tombstone(m)) };
   const owner = q.author || q.by || "tabby";
   let next = q;
   if (owner === author && !q.finished && q.text) {
@@ -239,6 +250,7 @@ async function sealQuestion(q, author, key) {
 }
 
 async function sealMessage(m, author, key) {
+  if (m.removed) return tombstone(m);
   const owner = m.author || (m.role === "answer" ? "brandon" : "tabby");
   if (owner === author && !m.finished && m.text) {
     return sealJson(m, { text: m.text, role: m.role || "followup" }, key, {
@@ -256,6 +268,7 @@ async function sealMessage(m, author, key) {
 }
 
 async function sealAddition(add, author, key) {
+  if (add.removed) return tombstone(add);
   const owner = add.by || "tabby";
   if (owner === author && !add.finished && add.text) {
     return sealJson(add, { text: add.text }, key, { finished: false, id: add.id, by: owner, at: add.at });
@@ -268,6 +281,7 @@ async function sealAddition(add, author, key) {
 }
 
 async function sealAffirmation(item, key) {
+  if (item.removed) return tombstone(item);
   if (item.ready || !item.text) return item.ready ? { ...item, private: false } : item;
   return sealJson(item, { text: item.text }, key, { finished: false, id: item.id, ready: false });
 }

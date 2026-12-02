@@ -173,9 +173,43 @@ function newer(a, b) {
   return (b?.updatedAt || 0) >= (a?.updatedAt || 0) ? b : a;
 }
 
+export function tombstone(item = {}) {
+  const when = item.removedAt || item.updatedAt || 0;
+  const out = { removed: true, removedAt: when, updatedAt: when, text: "", finished: false };
+  for (const key of ["id", "by", "author", "role"]) {
+    if (item[key]) out[key] = item[key];
+  }
+  return out;
+}
+
+function removalStamp(item) {
+  if (!item?.removed) return 0;
+  return item.removedAt || item.updatedAt || 0;
+}
+
+function preferRemoval(a, b) {
+  if (!a || !b) return null;
+  const ar = removalStamp(a);
+  const br = removalStamp(b);
+  if (!ar && !br) return null;
+  if (ar && br) return tombstone((br >= ar ? b : a));
+  const tomb = ar ? a : b;
+  const live = ar ? b : a;
+  if ((live?.updatedAt || 0) > (ar || br)) return null;
+  return tombstone({
+    ...tomb,
+    id: tomb.id || live?.id,
+    by: tomb.by || live?.by,
+    author: tomb.author || live?.author,
+    role: tomb.role || live?.role,
+  });
+}
+
 function mergeJournalAck(a, b) {
   if (!a) return b || null;
   if (!b) return a || null;
+  const gone = preferRemoval(a, b);
+  if (gone) return gone;
   const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
   const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
   const newer = (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a;
@@ -192,6 +226,8 @@ function mergeJournalAck(a, b) {
 function mergeJournalEntry(a, b) {
   if (!a) return b || null;
   if (!b) return a || null;
+  const gone = preferRemoval(a, b);
+  if (gone) return gone;
   const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
   const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
   const newerEntry = (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a;
@@ -212,6 +248,8 @@ function mergeJournalEntry(a, b) {
 function mergeAnswer(a, b) {
   if (!a) return b || null;
   if (!b) return a || null;
+  const gone = preferRemoval(a, b);
+  if (gone) return gone;
   const af = !!a.finished;
   const bf = !!b.finished;
   if (af !== bf) return af ? a : b;
@@ -493,18 +531,20 @@ export function mergeState(local, remote) {
     v: 1,
     days,
     phaseSeals,
-    timeline: unionById(a.timeline, b.timeline, (x, y) => newer(x, y)),
-    projects: unionById(a.projects, b.projects, (x, y) => newer(x, y)).filter((p) => !p.removed),
+    timeline: unionById(a.timeline, b.timeline, (x, y) => preferRemoval(x, y) || newer(x, y)),
+    projects: unionById(a.projects, b.projects, (x, y) => preferRemoval(x, y) || newer(x, y)),
     budget: newer(a.budget, b.budget),
     questions: unionById(a.questions, b.questions, (x, y) => {
+      const gone = preferRemoval(x, y);
+      if (gone) return { ...gone, thread: (x.thread || y.thread || []).map((m) => tombstone(m)) };
       const base = mergeAnswer(x, y);
       base.thread = unionById(x.thread || [], y.thread || [], (m, n) => mergeAnswer(m, n));
       if (x.status === "closed" || y.status === "closed") base.status = "closed";
       else if (x.status === "answered" || y.status === "answered") base.status = base.status || "answered";
       return base;
     }),
-    journal: unionById(a.journal, b.journal, mergeJournalEntry).filter((j) => !j.removed),
-    affirmations: unionById(a.affirmations, b.affirmations, (x, y) => newer(x, y)),
+    journal: unionById(a.journal, b.journal, mergeJournalEntry),
+    affirmations: unionById(a.affirmations, b.affirmations, (x, y) => preferRemoval(x, y) || newer(x, y)),
     closure: mergeClosure(a.closure, b.closure),
     schedule: mergeWorkNight(a.schedule, b.schedule),
     datePlans,
@@ -515,8 +555,8 @@ export function mergeState(local, remote) {
       return base;
     }).filter((p) => !p.removed),
     celebrations,
-    events: unionById(a.events || [], b.events || [], (x, y) => newer(x, y)).filter((e) => !e.removed),
-    goals: unionById(a.goals || [], b.goals || [], mergeGoal).filter((g) => !g.removed),
+    events: unionById(a.events || [], b.events || [], (x, y) => preferRemoval(x, y) || newer(x, y)),
+    goals: unionById(a.goals || [], b.goals || [], (x, y) => preferRemoval(x, y) || mergeGoal(x, y)),
     presence,
     justUs: {
       lists: mergeLists(a.justUs.lists, b.justUs.lists),
@@ -535,10 +575,18 @@ function mergeJustNotes(a = {}, b = {}) {
 }
 
 function mergeClosure(a, b) {
+  const removed = {};
   const text = (field) => {
     const A = { text: a[field] || "", updatedAt: a[`${field}At`] || 0 };
     const B = { text: b[field] || "", updatedAt: b[`${field}At`] || 0 };
-    return (B.updatedAt >= A.updatedAt ? B.text : A.text) || A.text || B.text;
+    const tomb = Math.max(a.removed?.[field] || 0, b.removed?.[field] || 0);
+    const latest = Math.max(A.updatedAt, B.updatedAt);
+    if (tomb && tomb >= latest) {
+      removed[field] = tomb;
+      return "";
+    }
+    const picked = (B.updatedAt >= A.updatedAt ? B.text : A.text) || A.text || B.text;
+    return picked;
   };
   const closedAt = [a.closedAt, b.closedAt].filter(Boolean).sort()[0] || null;
   return {
@@ -550,6 +598,7 @@ function mergeClosure(a, b) {
     keepingAt: Math.max(a.keepingAt || 0, b.keepingAt || 0) || null,
     brandonHeard: text("brandonHeard"),
     brandonHeardAt: Math.max(a.brandonHeardAt || 0, b.brandonHeardAt || 0) || null,
+    removed,
     tabbyClosed: a.tabbyClosed || b.tabbyClosed || null,
     brandonClosed: a.brandonClosed || b.brandonClosed || null,
     closedAt,
@@ -627,7 +676,7 @@ export function textToFinish(memoryText, domText) {
 }
 
 export function answerView(answer, viewer, author) {
-  if (!answer) return { state: "empty" };
+  if (!answer || answer.removed) return { state: "empty" };
   const mine = viewer === author;
   if (answer.private && !mine) return { state: "private" };
   if (!answer.finished && !mine) return { state: "hidden" };
@@ -678,18 +727,19 @@ export function visibleFinishedIds(state, viewer) {
   const ids = [];
   for (const [dayId, day] of Object.entries(state?.days || {})) {
     for (const who of ["tabby", "brandon"]) {
-      if (who !== viewer && day?.[who]?.finished) ids.push(`day:${dayId}:${who}:${day[who].finishedAt || 0}`);
+      if (who !== viewer && day?.[who]?.finished && !day[who].removed) ids.push(`day:${dayId}:${who}:${day[who].finishedAt || 0}`);
     }
   }
   for (const q of state?.questions || []) {
     const owner = writingOwner(q, "tabby");
-    if (owner !== viewer && q.finished && !q.private) ids.push(`q:${q.id}:${q.finishedAt || 0}`);
+    if (!q.removed && owner !== viewer && q.finished && !q.private) ids.push(`q:${q.id}:${q.finishedAt || 0}`);
     for (const m of q.thread || []) {
       const ma = m.author || (m.role === "answer" ? "brandon" : "tabby");
-      if (ma !== viewer && m.finished && !m.private) ids.push(`m:${m.id}:${m.finishedAt || 0}`);
+      if (!m.removed && ma !== viewer && m.finished && !m.private) ids.push(`m:${m.id}:${m.finishedAt || 0}`);
     }
   }
   for (const entry of state?.journal || []) {
+    if (entry.removed) continue;
     const owner = entry.by || "tabby";
     if (owner !== viewer && entry.finished && entry.visibility === "shared" && !entry.private) {
       ids.push(`j:${entry.id}:${entry.finishedAt || 0}`);
@@ -736,6 +786,7 @@ export function stripForeignDrafts(state, viewer) {
     }
   }
   copy.journal = (copy.journal || []).map((entry) => {
+    if (entry.removed) return tombstone(entry);
     const owner = entry.by || "tabby";
     let next = entry;
     if (owner !== viewer && entry.text && (!entry.finished || entry.visibility === "private")) {
@@ -749,6 +800,7 @@ export function stripForeignDrafts(state, viewer) {
     return next;
   });
   copy.questions = (copy.questions || []).map((q) => {
+    if (q.removed) return { ...tombstone(q), thread: (q.thread || []).map((m) => tombstone(m)) };
     const owner = writingOwner(q, "tabby");
     let next = q;
     if (owner !== viewer && !q.finished && q.text) {
@@ -756,6 +808,7 @@ export function stripForeignDrafts(state, viewer) {
       next = { ...rest, private: true };
     }
     next.thread = (q.thread || []).map((m) => {
+      if (m.removed) return tombstone(m);
       const ma = m.author || (m.role === "answer" ? "brandon" : "tabby");
       if (ma !== viewer && !m.finished && m.text) {
         const { text, ...rest } = m;
@@ -767,6 +820,7 @@ export function stripForeignDrafts(state, viewer) {
   });
   for (const seal of Object.values(copy.phaseSeals || {})) {
     seal.additions = (seal.additions || []).map((add) => {
+      if (add.removed) return tombstone(add);
       if ((add.by || "tabby") !== viewer && !add.finished && add.text) {
         const { text, ...rest } = add;
         return { ...rest, private: true };
@@ -1116,6 +1170,8 @@ export function goalOn(goal) {
 function mergeGoal(a, b) {
   if (!a) return b;
   if (!b) return a;
+  const gone = preferRemoval(a, b);
+  if (gone) return gone;
   const newerGoal = (a.updatedAt || 0) >= (b.updatedAt || 0) ? a : b;
   const proposal = (a.proposal?.at || 0) >= (b.proposal?.at || 0) ? a.proposal || null : b.proposal || null;
   const agreed = {};
@@ -1167,11 +1223,11 @@ export function calendarItems(iso, state, days = []) {
   for (const event of state.events || []) {
     if (event.removed || event.iso !== iso) continue;
     const when = event.time ? `${event.time}${event.note ? ` · ${event.note}` : ""}` : event.note || "";
-    items.push({ type: "event", title: event.title, detail: when, id: event.id });
+    items.push({ type: "event", title: event.title, detail: when, id: event.id, by: event.by || "" });
   }
   for (const goal of state.goals || []) {
     if (goalOn(goal) !== iso) continue;
-    items.push({ type: "goal", title: goal.title, detail: goal.note || "A goal you both agreed on", id: goal.id });
+    items.push({ type: "goal", title: goal.title, detail: goal.note || "A goal you both agreed on", id: goal.id, by: goal.by || "" });
   }
   for (const c of state.celebrations || []) {
     if (celebrationOn(c, iso)) items.push({ type: "celebration", title: c.title, detail: c.note || "", id: c.id, kind: c.kind });

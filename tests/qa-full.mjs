@@ -29,7 +29,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/seed.html") {
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><body><script>
-      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12"];
+      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12","closer-v13"];
       Promise.all(names.map((name) => caches.open(name).then((cache) => cache.put("./old-" + name, new Response("old"))))).then(() => {
         const open = indexedDB.open("closer", 1);
         open.onupgradeneeded = () => {
@@ -263,8 +263,8 @@ try {
   const keptOld = await text(upPage);
   check(keptOld.includes("kept from an older phone"), "older saved words were wiped on upgrade");
   const keys = await upPage.evaluate(async () => caches.keys());
-  check(keys.includes("closer-v13"), `v13 cache missing (${keys.join(",")})`);
-  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12"].includes(name)), `stale cache kept (${keys.join(",")})`);
+  check(keys.includes("closer-v14"), `v14 cache missing (${keys.join(",")})`);
+  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12", "closer-v13"].includes(name)), `stale cache kept (${keys.join(",")})`);
   await up.close();
 
   const guide = await phone("tabby", { guide: true });
@@ -321,7 +321,7 @@ try {
     await tapTargets(tabby.page, hash);
   }
   await tabby.page.goto(`${origin}/#/settings`);
-  check((await text(tabby.page)).includes("Version 13"), "Settings does not say Version 13");
+  check((await text(tabby.page)).includes("Version 14"), "Settings does not say Version 14");
   await tabby.page.goto(`${origin}/#/about`);
   check(/counselor/i.test(await text(tabby.page)), "counselor note missing");
 
@@ -357,7 +357,13 @@ try {
   await tabby.page.locator("#event-title").fill("School pickup edited");
   await press(tabby.page.locator("[data-action='save-event']"));
   check((await text(tabby.page)).includes("School pickup edited"), "calendar edit failed");
-  await press(tabby.page.locator("[data-action='delete-event']"));
+  await press(tabby.page.locator("[data-kind='event']"));
+  check((await text(tabby.page)).includes("This can't be undone"), "calendar delete did not ask");
+  await press(tabby.page.locator("[data-action='close-sheet']"));
+  check((await text(tabby.page)).includes("School pickup edited"), "Keep removed the calendar entry");
+  await press(tabby.page.locator("[data-kind='event']"));
+  await press(tabby.page.locator("[data-action='confirm-delete']"));
+  await tabby.page.waitForFunction(() => !document.body.innerText.includes("School pickup edited"));
   check(!(await text(tabby.page)).includes("School pickup edited"), "calendar delete failed");
 
   await tabby.page.goto(`${origin}/#/calendar`);

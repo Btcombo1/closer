@@ -231,6 +231,58 @@ try {
   check(blob.includes("Ack from Brandon"), "The saved file lost Brandon's response");
   check(blob.includes("Please hear this shared line"), "The saved file lost the earlier shared entry");
   check(!blob.includes("Hidden draft line"), "A private entry was stored in the clear");
+  check((await brandon.page.locator("[data-kind='journal']").count()) === 0, "Brandon saw Delete on Tabby's journal entry");
+
+  await tabby.page.locator("textarea[data-save='journal-live']").fill("Scratch draft to delete");
+  await tabby.page.waitForTimeout(300);
+  const draftCard = tabby.page.locator(".card", { has: tabby.page.locator("textarea[data-save='journal-live']") });
+  await press(draftCard.locator("[data-action='ask-delete']"));
+  check((await bodyText(tabby.page)).includes("Delete this entry? This can't be undone."), "Draft delete did not ask");
+  await press(tabby.page.locator("[data-action='close-sheet']"));
+  check((await bodyText(tabby.page)).includes("Scratch draft to delete"), "Keep removed the draft");
+  await press(draftCard.locator("[data-action='ask-delete']"));
+  await press(tabby.page.locator("[data-action='confirm-delete']"));
+  await tabby.page.waitForFunction(() => !document.body.innerText.includes("Scratch draft to delete"));
+  check(!(await bodyText(tabby.page)).includes("Scratch draft to delete"), "Own draft was not deleted");
+
+  await brandon.context.setOffline(true);
+  const sharedCard = tabby.page.locator("article", { hasText: "Evening note from Tabby" }).first();
+  await press(sharedCard.locator("[data-action='ask-delete']"));
+  await press(tabby.page.locator("[data-action='confirm-delete']"));
+  await tabby.page.waitForFunction(() => !document.body.innerText.includes("Evening note from Tabby"));
+  await sync(tabby.page);
+  check((await bodyText(brandon.page)).includes("Evening note from Tabby"), "Brandon's offline phone dropped the entry before it synced");
+  await brandon.context.setOffline(false);
+  await sync(brandon.page);
+  await brandon.page.goto(`${origin}/#/journal`, { waitUntil: "domcontentloaded" });
+  check(!(await bodyText(brandon.page)).includes("Evening note from Tabby"), "Deleted shared entry came back after sync");
+  check(!(await bodyText(tabby.page)).includes("Evening note from Tabby"), "Deleted shared entry came back on the writer's phone");
+
+  await tabby.page.goto(`${origin}/#/ask`, { waitUntil: "domcontentloaded" });
+  await tabby.page.locator("textarea[data-save='ask-live']").fill("Just ask about the dishes");
+  await press(tabby.page.locator("[data-action='finish-ask']"));
+  await sync(tabby.page);
+  await brandon.page.goto(`${origin}/#/ask`, { waitUntil: "domcontentloaded" });
+  await sync(brandon.page);
+  check((await bodyText(brandon.page)).includes("Just ask about the dishes"), "Ask entry did not arrive");
+  check((await brandon.page.locator("[data-kind='ask']").count()) === 0, "Brandon saw Delete on Tabby's question");
+  await brandon.context.setOffline(true);
+  await tabby.page.goto(`${origin}/#/ask`, { waitUntil: "domcontentloaded" });
+  await press(tabby.page.locator("article", { hasText: "Just ask about the dishes" }).locator("[data-action='ask-delete']"));
+  await press(tabby.page.locator("[data-action='confirm-delete']"));
+  await tabby.page.waitForFunction(() => !document.body.innerText.includes("Just ask about the dishes"));
+  await sync(tabby.page);
+  await brandon.context.setOffline(false);
+  await sync(brandon.page);
+  await brandon.page.goto(`${origin}/#/ask`, { waitUntil: "domcontentloaded" });
+  check(!(await bodyText(brandon.page)).includes("Just ask about the dishes"), "Deleted Ask entry came back");
+
+  const after = await decryptJson(JSON.parse(Buffer.from(files.get("state.json").b64, "base64").toString("utf8")), passphrase);
+  const afterBlob = JSON.stringify(after);
+  check(!afterBlob.includes("Evening note from Tabby"), "Deleted journal text is still in the saved file");
+  check(!afterBlob.includes("Scratch draft to delete"), "Deleted draft text is still in the saved file");
+  check(!afterBlob.includes("Just ask about the dishes"), "Deleted Ask text is still in the saved file");
+  check(afterBlob.includes('"removed":true'), "The saved file has no delete tombstone");
 } catch (err) {
   bugs.push(String(err && err.stack || err));
 } finally {
