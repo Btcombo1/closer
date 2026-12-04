@@ -42,6 +42,8 @@ There is a calming minute and a short verse in the ESV before the words. Anythin
 
 When your part of a step is done, you can stop. The other person answers when they can. You do not have to be in the same place. If the app is installed on your home screen, it can notify you when it is your turn. Open the app, or leave it in the background, and it checks for finished words every half minute.
 
+**Nothing you write can vanish.** Every note is also copied, as you type, into a separate log that stays on your phone and never syncs. If you can’t find something, open **More**, then **Recover lost words** (also in **Settings**). It lists everything this phone has saved, with dates, and **Put it back** returns it as a draft where it was, or as a new Journal draft. After you tap **I’m finished**, the words stay on screen with **Saved** and where they went.
+
 **Phone down** is optional and solo: one small break from your own phone. A missed day is just a missed day. It does not hold up a step.
 
 **Date nights** are ideas for when you both have time. They never hold up a step. Short ideas fit before a weekend night shift. Longer ones fit nights off. Change the nights in Settings when overtime moves them.

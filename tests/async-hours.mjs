@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { chromium, devices } from "playwright-core";
@@ -45,7 +46,7 @@ async function handle(route) {
 }
 
 const deviceName = process.argv[2] === "pixel" ? "Pixel 5" : "Galaxy S9+";
-const browser = await chromium.launch({ executablePath: "/usr/local/bin/google-chrome", headless: true });
+const browser = await chromium.launch(existsSync("/usr/local/bin/google-chrome") ? { executablePath: "/usr/local/bin/google-chrome", headless: true } : { headless: true });
 const passphrase = "shared-secret-passphrase";
 const token = "github_pat_asynchours123456";
 const bugs = [];

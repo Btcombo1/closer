@@ -15,7 +15,7 @@ const target = process.argv[2] === "pixel" ? "pixel" : "samsung";
 const deviceName = target === "pixel" ? "Pixel 5" : "Galaxy S9+";
 const root = new URL("..", import.meta.url).pathname;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
-const port = target === "pixel" ? 8792 : 8791;
+const port = Number(process.env.QA_PORT) || (target === "pixel" ? 8792 : 8791);
 const bugs = [];
 let checks = 0;
 
@@ -29,7 +29,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/seed.html") {
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><body><script>
-      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12","closer-v13"];
+      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12","closer-v13","closer-v14"];
       Promise.all(names.map((name) => caches.open(name).then((cache) => cache.put("./old-" + name, new Response("old"))))).then(() => {
         const open = indexedDB.open("closer", 1);
         open.onupgradeneeded = () => {
@@ -262,9 +262,16 @@ try {
   await upPage.waitForTimeout(1500);
   const keptOld = await text(upPage);
   check(keptOld.includes("kept from an older phone"), "older saved words were wiped on upgrade");
+  // The new service worker clears old caches when it activates; give a slow phone up to 10 seconds.
+  await upPage
+    .waitForFunction(async () => {
+      const names = await caches.keys();
+      return names.includes("closer-v15") && !names.some((n) => /^closer-v(8|9|1[0-4])$/.test(n));
+    }, null, { timeout: 10000, polling: 250 })
+    .catch(() => {});
   const keys = await upPage.evaluate(async () => caches.keys());
-  check(keys.includes("closer-v14"), `v14 cache missing (${keys.join(",")})`);
-  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12", "closer-v13"].includes(name)), `stale cache kept (${keys.join(",")})`);
+  check(keys.includes("closer-v15"), `v15 cache missing (${keys.join(",")})`);
+  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12", "closer-v13", "closer-v14"].includes(name)), `stale cache kept (${keys.join(",")})`);
   await up.close();
 
   const guide = await phone("tabby", { guide: true });
@@ -321,7 +328,7 @@ try {
     await tapTargets(tabby.page, hash);
   }
   await tabby.page.goto(`${origin}/#/settings`);
-  check((await text(tabby.page)).includes("Version 14"), "Settings does not say Version 14");
+  check((await text(tabby.page)).includes("Version 15"), "Settings does not say Version 15");
   await tabby.page.goto(`${origin}/#/about`);
   check(/counselor/i.test(await text(tabby.page)), "counselor note missing");
 
@@ -476,6 +483,11 @@ try {
       break;
     }
     if (stuck > 4) {
+      if (process.env.DEBUG) {
+        console.log("TABBY:", (await text(tabby.page)).slice(0, 1500));
+        console.log("BRANDON:", (await text(brandon.page)).slice(0, 1500));
+        console.log("HASHES", await tabby.page.evaluate(() => location.hash), await brandon.page.evaluate(() => location.hash));
+      }
       bugs.push(`stuck on ${title}`);
       break;
     }

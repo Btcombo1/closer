@@ -6,8 +6,9 @@ import * as sync from "./sync.js";
 import { allIdeas, ideaById, LENGTHS, SETTINGS, WHEN_LABEL, LEADER_NOTE } from "./dates.js";
 import { allIdeas as justIdeas, INTRO as JUST_INTRO, PROMPTS as JUST_PROMPTS, LIST as JUST_LIST } from "./justus.js";
 import { INTRO as BE_INTRO, challengeFor, reconnectFor } from "./presence.js";
+import * as safety from "./safety.js";
 
-const APP_VERSION = "14";
+const APP_VERSION = "15";
 
 const app = {
   settings: db.loadSettings(),
@@ -78,6 +79,7 @@ function scheduleSave() {
   const editAt = Date.now();
   app.saveTimer = setTimeout(async () => {
     app.state.updatedAt = Date.now();
+    keepWords("saved");
     await db.saveState(app.state);
     if (app.syncing || (app.settings.lastSyncAt || 0) >= editAt) return;
     const note = document.querySelector("[data-sync-note]");
@@ -126,7 +128,9 @@ async function render() {
     root.className = "app" + (onboard || setup || teaching ? " solo" : "");
     const html = onboard ? viewOnboard() : setup ? viewSetup() : shell(await body());
     if (tick !== renderTick) return;
+    const held = holdTyping();
     root.innerHTML = html;
+    app.restoreTyping = putBackTyping(held);
     const place = `${app.route}:${app.param}`;
     if (place !== app.painted) {
       app.painted = place;
@@ -148,11 +152,45 @@ async function render() {
     showStepReload();
   } finally {
     app.rendering = false;
+    const restored = app.restoreTyping;
+    app.restoreTyping = null;
+    if (restored) onInput({ target: restored });
     if (app.renderQueued && !app.renderStopped) {
       app.renderQueued = false;
       render();
     }
   }
+}
+
+const FIELD_ATTRS = ["save", "id", "mid", "day", "who", "part", "field", "phase"];
+
+function fieldSelector(el) {
+  return FIELD_ATTRS.filter((k) => el.dataset[k] != null && el.dataset[k] !== "")
+    .map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`)
+    .join("");
+}
+
+/** Remember what is in the box being typed in, so a redraw cannot roll it back. */
+function holdTyping() {
+  const el = document.activeElement;
+  if (!el || !el.dataset?.save || !(el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type === "text"))) return null;
+  return { tag: el.tagName.toLowerCase(), selector: fieldSelector(el), save: el.dataset.save, value: el.value, start: el.selectionStart, end: el.selectionEnd };
+}
+
+function putBackTyping(held) {
+  if (!held) return null;
+  let el = document.querySelector(`${held.tag}${held.selector}`);
+  if (!el) el = document.querySelectorAll(`${held.tag}[data-save="${CSS.escape(held.save)}"]`).length === 1 ? document.querySelector(`${held.tag}[data-save="${CSS.escape(held.save)}"]`) : null;
+  if (!el || el.disabled || el.readOnly) return null;
+  el.focus({ preventScroll: true });
+  if (el.value === held.value) return null;
+  el.value = held.value;
+  try {
+    el.setSelectionRange(held.start ?? held.value.length, held.end ?? held.value.length);
+  } catch {
+    /* ignore */
+  }
+  return el;
 }
 
 function openSyncKey() {
@@ -205,7 +243,7 @@ function errorBanner() {
 }
 
 function topbar() {
-  return `<header class="top"><div class="brand">Closer</div></header><p class="sr" data-sync-note>${esc(syncLabel())}</p>${app.banner ? `<div class="banner"><p>${esc(app.banner)}</p></div>` : ""}`;
+  return `<header class="top"><div class="brand">Closer</div></header><p class="sr" data-sync-note>${esc(syncLabel())}</p>${app.banner ? `<div class="banner"><p>${esc(app.banner)}</p></div>` : ""}${savedCard()}`;
 }
 
 function partnerCard(def, rec) {
@@ -328,6 +366,8 @@ async function body() {
       return viewMore();
     case "timeline":
       return viewTimeline();
+    case "recover":
+      return viewRecover();
     default:
       return viewToday();
   }
@@ -789,7 +829,7 @@ function viewThread(id) {
       return `<div class="note"><strong>${cap(who)}</strong>${m.finished ? finishedBadge(m) : draftBadge()}<p>${nl(m.text || "")}</p>${mineMsg && String(m.text || "").trim() ? ownDelete("reply", { id: q.id, mid: m.id }) : ""}</div>`;
     })
     .join("");
-  const mineDraft = (q.thread || []).find((m) => (m.author || (m.role === "answer" ? "brandon" : "tabby")) === profile() && !m.finished);
+  const mineDraft = (q.thread || []).find((m) => msgAuthor(m) === profile() && !m.finished && !m.removed);
   const canReply = q.finished && q.status !== "closed";
   const box = canReply
     ? `<div class="card">${draftBadge()}<textarea data-save="reply-live" data-id="${q.id}" data-mid="${esc(mineDraft?.id || "")}" placeholder="${profile() === "brandon" ? "The honest answer is…" : "A follow-up, if you want one"}">${esc(mineDraft?.text || "")}</textarea>
@@ -798,7 +838,8 @@ function viewThread(id) {
       ${profile() === "tabby" ? `<button class="ghost" type="button" data-action="close-q" data-id="${q.id}">This feels answered</button>` : ""}</div>`
     : "";
   const title = q.finished || qOwner === profile() ? q.text || "Question" : "Question";
-  const ownQuestion = qOwner === profile() ? ownDelete("ask", { id: q.id }) : "";
+  const finishQ = qOwner === profile() && !q.finished && String(q.text || "").trim() ? `<button class="primary full" type="button" data-action="finish-ask" data-source="list" data-id="${esc(q.id)}">I’m finished</button>` : "";
+  const ownQuestion = `${finishQ}${qOwner === profile() ? ownDelete("ask", { id: q.id }) : ""}`;
   return `<div class="view"><button class="text-btn" type="button" data-go="#/ask">All questions</button><h1>${esc(title)}</h1>${q.finished ? finishedBadge(q) : draftBadge()}${ownQuestion}${thread}${box}</div>`;
 }
 
@@ -858,8 +899,9 @@ function findEntries() {
           ? "Private. Only the writer can read it."
           : "Shared.";
     const preview = (mine || state === "Shared") && entry.text ? `<p>${nl(String(entry.text).slice(0, 180))}</p>` : "";
+    const finishOwn = mine && state === "Draft" ? `<button class="primary full" type="button" data-action="finish-journal" data-source="list" data-id="${esc(entry.id)}">I’m finished</button>` : "";
     items.push(
-      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p>${mine ? ownDelete("journal", { id: entry.id }) : ""}</article>`
+      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p>${finishOwn}${mine ? ownDelete("journal", { id: entry.id }) : ""}</article>`
     );
     if (!entry.ack || entry.ack.removed) continue;
     const ackState = entry.ack.finished ? (entry.ack.text ? "Shared" : "Private") : "Draft";
@@ -868,12 +910,13 @@ function findEntries() {
       continue;
     }
     if (who !== "brandon" && !entry.ack.text) continue;
-    const ackText = entry.ack.finished && entry.ack.text ? `<p>${nl(String(entry.ack.text).slice(0, 180))}</p>` : "";
+    const ackText = entry.ack.text && (entry.ack.finished || who === "brandon") ? `<p>${nl(String(entry.ack.text).slice(0, 180))}</p>` : entry.ack.locked && who === "brandon" ? `<p class="quiet small">This draft is locked on this phone. Open Recover lost words in More.</p>` : "";
+    const ackFinish = who === "brandon" && ackState === "Draft" && entry.finished && !entry.removed ? `<button class="primary full" type="button" data-action="finish-ack" data-id="${esc(entry.id)}">I’m finished</button>` : "";
     items.push(
-      `<article class="card find-entry"><p><strong>Brandon</strong> · ${esc(whenLabel(entry.ack.finishedAt || entry.ack.updatedAt || entry.updatedAt))} · ${ackState}</p><p class="quiet small">${ackState === "Draft" ? "Still a draft. Tabby cannot see it." : ackState === "Private" ? "Private. Only Brandon can read it." : "Shared."}</p>${ackText}<p class="sync-line">${esc(entrySyncLine(entry.ack.updatedAt))}</p></article>`
+      `<article class="card find-entry"><p><strong>Brandon</strong> · ${esc(whenLabel(entry.ack.finishedAt || entry.ack.updatedAt || entry.updatedAt))} · ${ackState}</p><p class="quiet small">${ackState === "Draft" ? "Still a draft. Tabby cannot see it." : ackState === "Private" ? "Private. Only Brandon can read it." : "Shared."}</p>${ackText}<p class="sync-line">${esc(entrySyncLine(entry.ack.updatedAt))}</p>${ackFinish}</article>`
     );
   }
-  return `<section class="find-entries"><h2>Find an entry</h2>${items.join("") || `<p class="quiet">No entries on this phone yet.</p>`}</section>`;
+  return `<section class="find-entries"><h2>Find an entry</h2>${items.join("") || `<p class="quiet">No entries on this phone yet.</p>`}<button class="list-btn" type="button" data-go="#/recover"><strong>Can’t find something you wrote?</strong><br><small>Recover lost words</small></button></section>`;
 }
 
 function viewJournal() {
@@ -901,7 +944,8 @@ function viewJournal() {
       const text = e.text || (e.locked ? "This draft needs the backup code in Settings." : "");
       if (!text && !mine) return "";
       const state = entryStateName(e);
-      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${mine ? ownDelete("journal", { id: e.id }) : ""}${journalAckBlock(e, who)}</article>`;
+      const finishOwn = mine && !e.finished ? `<button class="primary full" type="button" data-action="finish-journal" data-source="list" data-id="${esc(e.id)}">I’m finished</button>` : "";
+      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${finishOwn}${mine ? ownDelete("journal", { id: e.id }) : ""}${journalAckBlock(e, who)}</article>`;
     })
     .join("");
   const shared = (app.state.journal || []).filter((e) => !e.removed && e.finished && e.visibility === "shared" && e.text);
@@ -1180,6 +1224,7 @@ function viewMore() {
     ["settings", "Settings"],
   ];
   return `<div class="view"><h1>More</h1>
+    <button class="list-btn" type="button" data-go="#/recover"><strong>Recover lost words</strong><br><small>Everything you have written on this phone</small></button>
     <button class="list-btn" type="button" data-action="open-guide"><strong>How Closer works</strong><br><small>Three short cards</small></button>
     ${items.map(([id, label]) => `<button class="list-btn" type="button" data-go="#/${id}"><strong>${esc(label)}</strong></button>`).join("")}
   </div>`;
@@ -1270,7 +1315,9 @@ function viewSettings() {
       <button class="primary full" type="button" data-action="save-sync-key">Save sync key</button>
       ${syncStatusBlock()}
     </div>
+    <button class="list-btn" type="button" data-go="#/recover"><strong>Recover lost words</strong><br><small>Everything this phone has saved, with a one-tap restore</small></button>
     <div class="card"><p class="kicker">This phone</p>
+      <p data-phone-is>This phone is ${profile() === "brandon" ? "Brandon’s" : "Tabby’s"}.</p>
       <button class="ghost" type="button" data-profile="tabby">I’m Tabby</button>
       <button class="ghost" type="button" data-profile="brandon">I’m Brandon</button>
     </div>
@@ -1355,8 +1402,20 @@ function onClick(event) {
 }
 
 function onInput(event) {
-  if (app.rendering) return;
   const el = event.target;
+  const words = !!(el?.dataset?.save && WORD_FIELDS.has(el.dataset.save));
+  if (app.rendering) {
+    if (words) noteTyping(el);
+    return;
+  }
+  try {
+    applyInput(el);
+  } finally {
+    if (words) noteTyping(el);
+  }
+}
+
+function applyInput(el) {
   if (el.dataset.save === "answer") {
     const rec = dayRec(el.dataset.day);
     if (rec[el.dataset.who]?.finished) return;
@@ -1374,8 +1433,9 @@ function onInput(event) {
     rec.parts = rec.parts || {};
     rec.parts[el.dataset.part] = rec.parts[el.dataset.part] || {};
     if (rec.parts[el.dataset.part].tabby?.finished) return;
+    const prevPart = rec.parts[el.dataset.part].tabby?.removed ? {} : rec.parts[el.dataset.part].tabby || {};
     rec.parts[el.dataset.part].tabby = {
-      ...(rec.parts[el.dataset.part].tabby || {}),
+      ...prevPart,
       text: el.value,
       updatedAt: Date.now(),
       finished: false,
@@ -1386,7 +1446,8 @@ function onInput(event) {
     const rec = dayRec(el.dataset.day);
     rec.exercise = rec.exercise || {};
     if (rec.exercise[profile()]?.finished) return;
-    rec.exercise[profile()] = { ...(rec.exercise[profile()] || {}), [el.dataset.field]: el.value, updatedAt: Date.now(), finished: false };
+    const prevSide = rec.exercise[profile()]?.removed ? {} : rec.exercise[profile()] || {};
+    rec.exercise[profile()] = { ...prevSide, [el.dataset.field]: el.value, updatedAt: Date.now(), finished: false };
     scheduleSave();
   }
   if (el.dataset.save === "closure") {
@@ -1418,14 +1479,19 @@ function onInput(event) {
   }
   if (el.dataset.save === "journal-ack") {
     const entry = app.state.journal.find((item) => item.id === el.dataset.id);
-    if (entry && !entry.ack?.finished) {
-      entry.ack = { ...(entry.ack || {}), text: el.value, finished: false, by: "brandon", updatedAt: Date.now() };
+    if (entry && !entry.removed && !entry.ack?.finished) {
+      const prevAck = entry.ack?.removed ? {} : entry.ack || {};
+      entry.ack = { ...prevAck, text: el.value, finished: false, by: "brandon", updatedAt: Date.now() };
       entry.updatedAt = Date.now();
       scheduleSave();
     }
   }
   if (el.dataset.save === "ask-live") {
-    const q = ensureAskDraft(el.dataset.id);
+    const held = (app.state.questions || []).find((item) => item.id === el.dataset.id);
+    // A question already finished (or deleted) is never turned back into a draft by a late change event.
+    if (held && (held.finished || held.removed) && String(el.value || "").trim() === String(held.text || "").trim()) return;
+    if (!el.value && !el.dataset.id) return;
+    const q = ensureAskDraft(held && (held.finished || held.removed) ? "" : el.dataset.id);
     el.dataset.id = q.id;
     q.text = el.value;
     q.updatedAt = Date.now();
@@ -1434,12 +1500,18 @@ function onInput(event) {
     scheduleSave();
   }
   if (el.dataset.save === "ask-incident") {
+    const held = (app.state.questions || []).find((item) => item.id === el.dataset.id);
+    if (held && (held.finished || held.removed)) return;
     const q = ensureAskDraft(el.dataset.id);
     q.aboutIncident = el.checked;
     q.updatedAt = Date.now();
     scheduleSave();
   }
   if (el.dataset.save === "reply-live") {
+    const q = (app.state.questions || []).find((item) => item.id === el.dataset.id);
+    const held = q?.thread?.find((item) => item.id === el.dataset.mid);
+    if (held && held.finished && String(el.value || "").trim() === String(held.text || "").trim()) return;
+    if (!el.value && !el.dataset.mid) return;
     const msg = ensureReplyDraft(el.dataset.id, el.dataset.mid);
     el.dataset.mid = msg.id;
     msg.text = el.value;
@@ -1567,9 +1639,11 @@ function handle(action, btn) {
   }
   if (action === "ask-delete") askDelete(btn);
   if (action === "confirm-delete") runFinish(confirmDelete());
-  if (action === "finish-journal") runFinish(finishJournal(btn.dataset.id));
+  if (action === "finish-journal") runFinish(finishJournal(btn.dataset.id, btn.dataset.source === "list"));
   if (action === "finish-ack") runFinish(finishAck(btn.dataset.id));
-  if (action === "finish-ask") runFinish(finishAsk(btn.dataset.id));
+  if (action === "finish-ask") runFinish(finishAsk(btn.dataset.id, btn.dataset.source === "list"));
+  if (action === "restore-words") restoreWords(btn.dataset.seq);
+  if (action === "copy-words") copyWords(btn.dataset.seq);
   if (action === "finish-reply") runFinish(finishReply(btn.dataset.id, btn.dataset.mid));
   if (action === "save-setup") {
     rememberSetupFields();
@@ -1649,7 +1723,15 @@ function handle(action, btn) {
   if (action === "add-project") addProject();
   if (action === "add-aff") addAffirmation();
   if (action === "ready-aff") {
-    for (const a of app.state.affirmations || []) if (a.text?.trim()) a.ready = true;
+    // Stamp the change, or an older copy from the other phone wins the merge and "ready" never arrives.
+    const readyAt = Date.now();
+    for (const a of app.state.affirmations || []) {
+      if (a.text?.trim() && !a.removed && !a.ready) {
+        a.ready = true;
+        a.updatedAt = Math.max(readyAt, (a.updatedAt || 0) + 1);
+      }
+    }
+    markEdit();
     const idx = logic.currentIndex(app.state, DAYS);
     if (DAYS[idx]) maybeComplete(DAYS[idx].id);
     scheduleSave();
@@ -1660,6 +1742,7 @@ function handle(action, btn) {
     if (a) {
       a.saved = !a.saved;
       a.savedAt = Date.now();
+      a.updatedAt = a.savedAt;
     }
     scheduleSave();
     render();
@@ -1791,6 +1874,7 @@ async function saveAndSync() {
   if (active && active !== document.body && active.blur) active.blur();
   app.state.updatedAt = Date.now();
   app.sheet = null;
+  keepWords("finished");
   try {
     await db.saveState(app.state);
   } catch (err) {
@@ -1804,8 +1888,8 @@ async function saveAndSync() {
 }
 
 async function finishAnswer(day, who) {
+  let answer = await revealOwn(dayRec(day)[who], false);
   const rec = dayRec(day);
-  let answer = await revealOwn(rec[who], false);
   const text = logic.textToFinish(answer?.text, boxValue(`textarea[data-save="answer"][data-day="${day}"][data-who="${who}"]`));
   if (!text) {
     app.banner = "There's nothing to finish yet. Write a few words in the box, then tap I’m finished.";
@@ -1813,6 +1897,7 @@ async function finishAnswer(day, who) {
     return;
   }
   rec[who] = { text, finished: true, finishedAt: Date.now(), updatedAt: Date.now() };
+  showSaved(text, "step", location.hash || "#/today");
   maybeComplete(day);
   const def = DAYS.find((d) => d.id === day);
   app.banner = def && logic.isDayComplete(rec, def, app.state) ? "" : finishedCopy(who);
@@ -1820,10 +1905,10 @@ async function finishAnswer(day, who) {
 }
 
 async function finishPart(day, partId) {
+  let answer = await revealOwn(dayRec(day).parts?.[partId]?.tabby, false);
   const rec = dayRec(day);
   rec.parts = rec.parts || {};
   rec.parts[partId] = rec.parts[partId] || {};
-  let answer = await revealOwn(rec.parts[partId].tabby, false);
   const text = logic.textToFinish(answer?.text, boxValue(`textarea[data-save="part"][data-day="${day}"][data-part="${partId}"]`));
   if (!text) {
     app.banner = "There's nothing to finish yet. Write a few words in the box, then tap I’m finished.";
@@ -1831,16 +1916,17 @@ async function finishPart(day, partId) {
     return;
   }
   rec.parts[partId].tabby = { text, finished: true, finishedAt: Date.now(), updatedAt: Date.now() };
+  showSaved(text, "step", location.hash || "#/today");
   maybeComplete(day);
   app.banner = finishedCopy("tabby");
   await saveAndSync();
 }
 
 async function finishExercise(day) {
+  const who = profile();
+  let side = await revealOwn(dayRec(day).exercise?.[who], true);
   const rec = dayRec(day);
   rec.exercise = rec.exercise || {};
-  const who = profile();
-  let side = await revealOwn(rec.exercise[who], true);
   const helping = logic.textToFinish(side?.helping, boxValue(`textarea[data-save="ex"][data-day="${day}"][data-field="helping"]`));
   const criticism = logic.textToFinish(side?.criticism, boxValue(`textarea[data-save="ex"][data-day="${day}"][data-field="criticism"]`));
   if (!helping || !criticism) {
@@ -1849,14 +1935,15 @@ async function finishExercise(day) {
     return;
   }
   rec.exercise[who] = { helping, criticism, finished: true, finishedAt: Date.now(), updatedAt: Date.now() };
+  showSaved(`${helping}\n\n${criticism}`, "step", location.hash || "#/today");
   maybeComplete(day);
   app.banner = "Finished. You can both see these versions now.";
   await saveAndSync();
 }
 
 async function finishAddition(phase, id) {
-  const seal = app.state.phaseSeals[phase];
-  const add = seal?.additions?.find((item) => item.id === id);
+  const findAdd = () => app.state.phaseSeals[phase]?.additions?.find((item) => item.id === id && !item.removed);
+  let add = findAdd();
   if (!add) {
     app.banner = "That addition is not on this phone. Try again.";
     render();
@@ -1869,6 +1956,8 @@ async function finishAddition(phase, id) {
     render();
     return;
   }
+  add = findAdd() || add;
+  showSaved(text, "step", location.hash || "#/today");
   Object.assign(add, { text, finished: true, finishedAt: Date.now(), updatedAt: Date.now(), private: false, ct: undefined, iv: undefined });
   app.banner = finishedCopy(add.by || profile());
   await saveAndSync();
@@ -1903,7 +1992,7 @@ function ensureJournalDraft(id) {
 }
 
 function ensureAskDraft(id) {
-  let q = (app.state.questions || []).find((item) => item.id === id && !item.removed);
+  let q = id ? (app.state.questions || []).find((item) => item.id === id && !item.removed && !item.finished) : null;
   if (!q) {
     q = { id: logic.newId("q"), author: "tabby", text: "", aboutIncident: false, status: "draft", finished: false, at: Date.now(), updatedAt: Date.now(), thread: [] };
     app.state.questions.push(q);
@@ -1911,11 +2000,17 @@ function ensureAskDraft(id) {
   return q;
 }
 
+function msgAuthor(m) {
+  return m?.author || (m?.role === "answer" ? "brandon" : "tabby");
+}
+
 function ensureReplyDraft(qid, mid) {
   const q = app.state.questions.find((item) => item.id === qid);
   if (!q) return { id: mid || logic.newId("m"), text: "" };
   q.thread = q.thread || [];
-  let msg = q.thread.find((item) => item.id === mid && !item.finished);
+  // Only an open draft of mine. A deleted message (tombstone) is never reused:
+  // words typed into one were hidden and then wiped by the next sync (v14 bug).
+  let msg = mid ? q.thread.find((item) => item.id === mid && !item.finished && !item.removed && msgAuthor(item) === profile()) : null;
   if (!msg) {
     msg = {
       id: logic.newId("m"),
@@ -1931,21 +2026,28 @@ function ensureReplyDraft(qid, mid) {
   return msg;
 }
 
-async function finishJournal(id) {
-  const entry = (app.state.journal || []).find((item) => item.id === id && !item.removed) || (app.state.journal || []).find((item) => (item.by || "tabby") === profile() && !item.finished && !item.removed);
+async function finishJournal(id, fromList = false) {
+  const findEntry = () =>
+    (id ? (app.state.journal || []).find((item) => item.id === id && !item.removed) : null) ||
+    (!id ? (app.state.journal || []).find((item) => (item.by || "tabby") === profile() && !item.finished && !item.removed) : null);
+  let entry = findEntry();
   if (!entry) {
     app.banner = "There's nothing to finish yet. Write a few words, then tap I’m finished.";
     render();
     return;
   }
   const opened = await revealOwn(entry, true);
-  const text = logic.textToFinish(opened?.text, boxValue('textarea[data-save="journal-live"]'));
+  entry = findEntry() || entry;
+  const box = document.querySelector('textarea[data-save="journal-live"]');
+  const domText = !fromList && box && (box.dataset.id === entry.id || !box.dataset.id) ? box.value : null;
+  const text = logic.textToFinish(opened?.text, domText);
   if (!text) {
     app.banner = "There's nothing to finish yet. Write a few words, then tap I’m finished.";
     render();
     return;
   }
-  const share = document.querySelector('input[data-save="journal-share"]')?.checked ?? !!entry.share;
+  const shareBox = document.querySelector('input[data-save="journal-share"]');
+  const share = !fromList && shareBox && (shareBox.dataset.id === entry.id || !shareBox.dataset.id) ? shareBox.checked : !!entry.share;
   Object.assign(entry, {
     text,
     share,
@@ -1962,19 +2064,22 @@ async function finishJournal(id) {
       ? "Finished. Brandon can read this after it sends."
       : "Finished. Saved on this phone. Not sent yet."
     : "Finished. This one stays private. He cannot see it.";
+  showSaved(text, share ? "journal-shared" : "journal-private", "#/journal");
   markEdit();
   await saveAndSync();
 }
 
 async function finishAck(id) {
-  const entry = app.state.journal.find((item) => item.id === id);
+  const findEntry = () => app.state.journal.find((item) => item.id === id && !item.removed);
+  let entry = findEntry();
   if (!entry) {
     app.banner = "That journal entry is not on this phone.";
     render();
     return;
   }
-  entry.ack = await revealOwn(entry.ack, true);
-  const text = logic.textToFinish(entry.ack?.text, boxValue(`textarea[data-save="journal-ack"][data-id="${id}"]`));
+  const openedAck = await revealOwn(entry.ack, true);
+  entry = findEntry() || entry;
+  const text = logic.textToFinish(openedAck?.text, boxValue(`textarea[data-save="journal-ack"][data-id="${id}"]`));
   if (!text) {
     app.banner = "Write the acknowledgment, then tap I’m finished.";
     render();
@@ -1982,28 +2087,37 @@ async function finishAck(id) {
   }
   entry.ack = { text, finished: true, finishedAt: Date.now(), updatedAt: Date.now(), by: "brandon" };
   entry.updatedAt = Date.now();
+  showSaved(text, "ack", "#/journal");
   app.banner = navigator.onLine ? "Finished. Tabby can read this after it sends." : "Finished. Saved on this phone. Not sent yet.";
   markEdit();
   await saveAndSync();
 }
 
-async function finishAsk(id) {
-  const q = (app.state.questions || []).find((item) => item.id === id) || (app.state.questions || []).find((item) => !item.finished && (item.author || "tabby") === "tabby");
+async function finishAsk(id, fromList = false) {
+  const findQ = () =>
+    (id ? (app.state.questions || []).find((item) => item.id === id && !item.removed) : null) ||
+    (!id ? (app.state.questions || []).find((item) => !item.finished && !item.removed && (item.author || "tabby") === profile()) : null);
+  let q = findQ();
   if (!q) {
     app.banner = "There's nothing to finish yet. Write the question, then tap I’m finished.";
     render();
     return;
   }
   const opened = await revealOwn(q, true);
-  const text = logic.textToFinish(opened?.text, boxValue('textarea[data-save="ask-live"]'));
+  q = findQ() || q;
+  const askBox = document.querySelector('textarea[data-save="ask-live"]');
+  const domText = !fromList && askBox && (askBox.dataset.id === q.id || !askBox.dataset.id) ? askBox.value : null;
+  const text = logic.textToFinish(opened?.text, domText);
   if (!text) {
     app.banner = "There's nothing to finish yet. Write the question, then tap I’m finished.";
     render();
     return;
   }
-  const about = document.querySelector('input[data-save="ask-incident"]')?.checked ?? !!q.aboutIncident;
+  const aboutBox = document.querySelector('input[data-save="ask-incident"]');
+  const about = !fromList && aboutBox && (aboutBox.dataset.id === q.id || !aboutBox.dataset.id) ? aboutBox.checked : !!q.aboutIncident;
   Object.assign(q, { text, aboutIncident: about, finished: true, finishedAt: Date.now(), updatedAt: Date.now(), status: "waiting", private: false, ct: undefined, iv: undefined });
   app.banner = "Finished. Brandon can read this question now.";
+  showSaved(text, "ask", "#/ask");
   await saveAndSync();
 }
 
@@ -2015,8 +2129,9 @@ async function finishReply(qid, mid) {
     return;
   }
   q.thread = q.thread || [];
-  let msg = q.thread.find((item) => item.id === mid) || q.thread.find((item) => item.author === profile() && !item.finished);
-  if (!msg) msg = ensureReplyDraft(qid, mid);
+  const mineOpen = (item) => !item.removed && !item.finished && msgAuthor(item) === profile();
+  let msg = q.thread.find((item) => item.id === mid && mineOpen(item)) || q.thread.find(mineOpen);
+  if (!msg) msg = ensureReplyDraft(qid, "");
   msg = await revealOwn(msg, true);
   const text = logic.textToFinish(msg?.text, boxValue(`textarea[data-save="reply-live"][data-id="${qid}"]`));
   if (!text) {
@@ -2024,12 +2139,15 @@ async function finishReply(qid, mid) {
     render();
     return;
   }
-  const idx = q.thread.findIndex((item) => item.id === msg.id);
-  const published = { ...msg, text, finished: true, finishedAt: Date.now(), updatedAt: Date.now(), private: false, ct: undefined, iv: undefined };
-  if (idx >= 0) q.thread[idx] = published;
-  else q.thread.push(published);
-  if (published.role === "answer") q.status = "answered";
-  q.updatedAt = Date.now();
+  const liveQ = app.state.questions.find((item) => item.id === qid) || q;
+  liveQ.thread = liveQ.thread || [];
+  const idx = liveQ.thread.findIndex((item) => item.id === msg.id);
+  const published = { ...msg, author: msgAuthor(msg), text, finished: true, finishedAt: Date.now(), updatedAt: Date.now(), private: false, removed: false, removedAt: undefined, ct: undefined, iv: undefined };
+  if (idx >= 0) liveQ.thread[idx] = published;
+  else liveQ.thread.push(published);
+  if (published.role === "answer") liveQ.status = "answered";
+  liveQ.updatedAt = Date.now();
+  showSaved(text, "reply", `#/ask/${qid}`);
   app.banner = finishedCopy(profile());
   await saveAndSync();
 }
@@ -2254,6 +2372,7 @@ async function confirmDelete() {
   const pending = app.pendingDelete;
   app.pendingDelete = null;
   app.sheet = null;
+  app.lastSaved = null;
   if (!pending?.kind) return;
   const who = profile();
   let changed = false;
@@ -2798,9 +2917,12 @@ async function performSync(opts = {}) {
     }
     const liveFinished = logic.visibleFinishedIds(app.state, "archive");
     const remoteFinished = logic.visibleFinishedIds(incoming, "archive");
+    keepWords("before-sync");
     const merged = logic.stripForeignDrafts(logic.mergeState(incoming, app.state), profile());
-    const ahead = !opts.resynced && (liveFinished.some((id) => !remoteFinished.includes(id)) || (app.editSeq || 0) !== seqAtStart);
+    if (logic.repairFinished(merged)) opts.repaired = true;
+    const ahead = !opts.resynced && (opts.repaired || liveFinished.some((id) => !remoteFinished.includes(id)) || (app.editSeq || 0) !== seqAtStart);
     app.state = merged;
+    keepWords("after-sync");
     opts.followUp = ahead;
     await db.saveState(app.state);
     app.settings.lastSyncAt = Date.now();
@@ -2910,7 +3032,14 @@ document.body.addEventListener("click", (event) => {
 });
 document.body.addEventListener("input", onInput);
 document.body.addEventListener("change", onInput);
-window.addEventListener("hashchange", () => render());
+window.addEventListener("hashchange", () => {
+  const saved = app.lastSaved;
+  if (saved) {
+    const [route, param = ""] = (location.hash || "#/today").replace(/^#\//, "").split("/");
+    if (route !== saved.route || decodeURIComponent(param) !== (saved.param || "")) app.lastSaved = null;
+  }
+  render();
+});
 document.addEventListener("visibilitychange", () => {
   schedulePoll();
   if (document.visibilityState === "visible" && app.settings.token) doSync({ quiet: true });
@@ -2969,12 +3098,219 @@ if ("serviceWorker" in navigator) {
   }).catch(() => {});
 }
 
+/* ---------- Words safety, Saved card, and Recover lost words (v15) ---------- */
+
+const WORD_FIELDS = new Set(["answer", "part", "ex", "closure", "journal-live", "journal-ack", "ask-live", "reply-live", "addition"]);
+const PLACE_FOR = {
+  answer: "Today’s step",
+  part: "Today’s step",
+  ex: "Today’s step",
+  closure: "Closure",
+  "journal-live": "Journal",
+  "journal-ack": "Journal, your response",
+  "ask-live": "Ask Brandon",
+  "reply-live": "Ask Brandon, a reply",
+  addition: "Added later to a step",
+};
+
+function keepWords(source) {
+  const who = profile();
+  if (!who) return;
+  const rows = logic.collectWords(app.state, who).map((row) => ({ ...row, who }));
+  safety.logWords(rows, source).catch(() => {});
+}
+
+/** Copy what is in a box to the safety log as it is typed, no matter which record it is bound to. */
+function noteTyping(el) {
+  const who = profile();
+  if (!who) return;
+  const key = `typed:${who}:${fieldSelector(el)}`;
+  app.typingQueue = app.typingQueue || new Map();
+  app.typingQueue.set(key, {
+    key,
+    who,
+    place: PLACE_FOR[el.dataset.save] || "Somewhere in Closer",
+    text: el.value,
+    ref: { kind: "typed", save: el.dataset.save, id: el.dataset.id || "", mid: el.dataset.mid || "", day: el.dataset.day || "", whoField: el.dataset.who || "", part: el.dataset.part || "", field: el.dataset.field || "" },
+  });
+  clearTimeout(app.typingTimer);
+  app.typingTimer = setTimeout(() => {
+    const rows = [...app.typingQueue.values()];
+    app.typingQueue.clear();
+    safety.logWords(rows, "typed").catch(() => {});
+  }, 600);
+}
+
+async function scanOnUpdate() {
+  const who = profile();
+  if (!who) return;
+  try {
+    keepWords(app.settings.scannedVersion === APP_VERSION ? "opened" : `update-to-v${APP_VERSION}`);
+    if (app.settings.scannedVersion === APP_VERSION) return;
+    const stray = await safety.scanPhone();
+    await safety.logWords(
+      stray.map((hit) => ({ key: `stray:${hit.where}`, who, place: "Found on this phone", text: hit.text, ref: { kind: "stray" } })),
+      "found"
+    );
+    app.settings.scannedVersion = APP_VERSION;
+    db.saveSettings(app.settings);
+  } catch {
+    /* the scan is a bonus; the app keeps working */
+  }
+}
+
+const SAVED_LABEL = {
+  "journal-private": () => ["In Journal. Only you can see this.", ""],
+  "journal-shared": () => ["In Journal, shared.", "Brandon"],
+  ack: () => ["In Journal, under Tabby’s entry.", "Tabby"],
+  ask: () => ["In Ask Brandon.", "Brandon"],
+  reply: () => ["In Ask Brandon, under this question.", otherName()],
+  step: () => ["In today’s step.", otherName()],
+};
+
+function showSaved(text, kind, hash) {
+  const [route, param = ""] = hash.replace(/^#\//, "").split("/");
+  app.lastSaved = { text, kind, route, param, at: Date.now() };
+}
+
+function savedCard() {
+  const saved = app.lastSaved;
+  if (!saved) return "";
+  if (Date.now() - saved.at > 30 * 60 * 1000) {
+    app.lastSaved = null;
+    return "";
+  }
+  if (saved.route !== (app.route || "today") || (saved.param || "") !== (app.param || "")) return "";
+  const [where, to] = (SAVED_LABEL[saved.kind] || SAVED_LABEL.step)();
+  const sent = entrySyncLine(saved.at) === "Sent.";
+  const status = !to ? "Saved on this phone. Private." : sent ? `Sent to ${to}.` : `Saved on this phone. It goes to ${to} when there’s signal.`;
+  return `<div class="card saved-card" data-saved-card><p class="pill sage">Saved</p><p class="small"><strong>${esc(where)}</strong> ${esc(status)}</p><p>${nl(saved.text)}</p></div>`;
+}
+
+function recoverRows(rows) {
+  const byKey = new Map();
+  for (const row of rows) {
+    if (row.who && row.who !== profile()) continue;
+    const list = byKey.get(row.key) || [];
+    list.push(row);
+    byKey.set(row.key, list);
+  }
+  const groups = [...byKey.values()].map((list) => list.sort((a, b) => (b.at || 0) - (a.at || 0)));
+  groups.sort((a, b) => (b[0].at || 0) - (a[0].at || 0));
+  return groups;
+}
+
+async function viewRecover() {
+  const who = profile();
+  const live = logic.collectWords(app.state, who);
+  const liveText = new Set(live.filter((r) => !r.removed).map((r) => r.text));
+  const rows = await safety.allWords();
+  app.recoverRows = new Map(rows.map((r) => [String(r.seq), r]));
+  const groups = recoverRows(rows);
+  const card = (row, older) => {
+    const shown = liveText.has(row.text);
+    return `<article class="card recover-row" data-recover-key="${esc(row.key)}"><p class="small"><strong>${esc(row.place || "Somewhere in Closer")}</strong> · ${esc(whenLabel(row.at))}${row.finished ? " · finished" : ""}</p>
+      <p class="quiet small">${shown ? "This is still in the app." : "Not showing in the app right now."}</p>
+      <p>${nl(row.text)}</p>
+      <button class="primary" type="button" data-action="restore-words" data-seq="${esc(String(row.seq))}">Put it back</button>
+      <button class="ghost" type="button" data-action="copy-words" data-seq="${esc(String(row.seq))}">Copy</button>
+      ${older.length ? `<details><summary>${older.length} earlier version${older.length === 1 ? "" : "s"}</summary>${older
+        .map((o) => `<div class="note"><p class="small quiet">${esc(whenLabel(o.at))}</p><p>${nl(o.text)}</p><button class="ghost" type="button" data-action="restore-words" data-seq="${esc(String(o.seq))}">Put this one back</button></div>`)
+        .join("")}</details>` : ""}
+    </article>`;
+  };
+  const seen = new Set();
+  const list = groups
+    .filter(([latest]) => {
+      if (seen.has(latest.text)) return false;
+      seen.add(latest.text);
+      return true;
+    })
+    .map(([latest, ...older]) => card(latest, older))
+    .join("");
+  return `<div class="view"><h1>Recover lost words</h1><p class="quiet small">This phone is ${who === "brandon" ? "Brandon’s" : "Tabby’s"}.</p>
+    <p class="quiet">Everything you have written on this phone since Version 15, plus anything found on it when it updated. This list stays only on this phone. Nothing here is sent. “Put it back” returns the words as a draft where they were, or as a new draft in your Journal, and shows you where.</p>
+    ${list || `<div class="card"><p>Nothing saved on this phone yet. From now on every word you type is kept here too.</p></div>`}</div>`;
+}
+
+function restoreWords(seq) {
+  const row = app.recoverRows?.get(String(seq));
+  if (!row) return;
+  const who = profile();
+  const text = row.text;
+  const ref = row.ref || {};
+  const now = Date.now();
+  let where = null;
+  const blank = (r) => !String(r?.text || "").trim() || String(r.text).trim() === text;
+  if ((ref.kind === "ask" || (ref.kind === "typed" && ref.save === "ask-live")) && who === "tabby") {
+    let q = (app.state.questions || []).find((item) => item.id === ref.id && !item.removed && !item.finished && blank(item));
+    if (!q) q = (app.state.questions || []).find((item) => (item.author || "tabby") === who && !item.removed && !item.finished && !String(item.text || "").trim());
+    if (!q) {
+      q = { id: logic.newId("q"), author: who, text: "", aboutIncident: false, status: "draft", finished: false, at: now, updatedAt: now, thread: [] };
+      app.state.questions.push(q);
+    }
+    Object.assign(q, { text, finished: false, status: "draft", updatedAt: now });
+    where = ["In Ask Brandon, as a draft. Only you can see it until you tap I’m finished.", `#/ask/${q.id}`];
+  } else if (ref.kind === "reply" || (ref.kind === "typed" && ref.save === "reply-live")) {
+    const q = (app.state.questions || []).find((item) => item.id === ref.id && !item.removed && item.finished && item.status !== "closed");
+    if (q) {
+      q.thread = q.thread || [];
+      let msg = q.thread.find((m) => !m.removed && !m.finished && msgAuthor(m) === who && blank(m));
+      if (!msg) {
+        msg = { id: logic.newId("m"), author: who, role: who === "brandon" ? "answer" : "followup", text: "", finished: false, at: now };
+        q.thread.push(msg);
+      }
+      Object.assign(msg, { text, finished: false, updatedAt: now });
+      where = ["In Ask Brandon, under the question, as a draft. Tap I’m finished to send it.", `#/ask/${q.id}`];
+    }
+  } else if ((ref.kind === "ack" || (ref.kind === "typed" && ref.save === "journal-ack")) && who === "brandon") {
+    const entry = (app.state.journal || []).find((e) => e.id === ref.id && !e.removed);
+    if (entry && entry.finished && entry.visibility === "shared" && (!entry.ack || (!entry.ack.removed && !entry.ack.finished && blank(entry.ack)))) {
+      entry.ack = { text, finished: false, by: "brandon", updatedAt: now };
+      entry.updatedAt = now;
+      where = ["In Journal, under Tabby’s entry, as a draft. Tap I’m finished to send it.", "#/journal"];
+    }
+  } else if (ref.kind === "journal" || (ref.kind === "typed" && ref.save === "journal-live")) {
+    const entry = (app.state.journal || []).find((e) => e.id === ref.id && !e.removed && !e.finished && blank(e));
+    if (entry) {
+      Object.assign(entry, { text, updatedAt: now });
+      where = ["In Journal, as a draft. Only you can see it until you tap I’m finished.", "#/journal"];
+    }
+  }
+  if (!where) {
+    const entry = { id: logic.newId("j"), by: who, text, share: false, visibility: "private", finished: false, at: now, updatedAt: now, restored: true };
+    app.state.journal.push(entry);
+    where = ["In Journal, as a new draft. Only you can see it until you tap I’m finished.", "#/journal"];
+  }
+  app.banner = `Put back. ${where[0]}`;
+  app.lastSaved = null;
+  markEdit();
+  scheduleSave();
+  go(where[1]);
+  render();
+}
+
+async function copyWords(seq) {
+  const row = app.recoverRows?.get(String(seq));
+  if (!row) return;
+  try {
+    await navigator.clipboard.writeText(row.text);
+    app.banner = "Copied. You can paste it anywhere.";
+  } catch {
+    app.banner = "This phone would not copy. Use Put it back instead.";
+  }
+  render();
+}
+
 async function boot() {
   consumePair();
   const saved = await db.loadState();
   app.state = logic.normalizeState(saved);
   if (!app.state.schedule.startISO) app.state.schedule.startISO = logic.todayISO();
+  const repaired = logic.repairFinished(app.state);
+  if (repaired) markEdit();
   await db.saveState(app.state);
+  scanOnUpdate();
   for (const photo of app.state.photos || []) {
     const rec = await db.loadPhoto(photo.id);
     if (rec?.plain) app.photoUrls[photo.id] = URL.createObjectURL(rec.plain);

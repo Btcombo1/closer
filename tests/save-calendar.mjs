@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { chromium, devices } from "playwright-core";
@@ -22,7 +23,7 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
 
 const deviceName = process.argv[2] === "pixel" ? "Pixel 5" : "Galaxy S9+";
-const browser = await chromium.launch({ executablePath: "/usr/local/bin/google-chrome", headless: true });
+const browser = await chromium.launch(existsSync("/usr/local/bin/google-chrome") ? { executablePath: "/usr/local/bin/google-chrome", headless: true } : { headless: true });
 const bugs = [];
 const key = await generateJournalKey();
 const context = await browser.newContext({ ...devices[deviceName], serviceWorkers: "allow" });
@@ -48,8 +49,9 @@ try {
   ]);
   if (!String(sw).includes("sw.js")) bugs.push(`service worker missing (${sw})`);
   const cachesNow = await page.evaluate(async () => caches.keys());
-  if (!cachesNow.includes("closer-v11")) bugs.push(`cache is ${cachesNow.join(",")}`);
-  if (cachesNow.some((name) => name.startsWith("closer-v") && name !== "closer-v11")) bugs.push(`old cache left behind ${cachesNow.join(",")}`);
+  const current = (await readFile(join(root, "sw.js"), "utf8")).match(/const CACHE = "([^"]+)"/)[1];
+  if (!cachesNow.includes(current)) bugs.push(`cache is ${cachesNow.join(",")}`);
+  if (cachesNow.some((name) => name.startsWith("closer-v") && name !== current)) bugs.push(`old cache left behind ${cachesNow.join(",")}`);
 
   await press("[data-action='open-add']");
   await page.locator("#event-title").focus();

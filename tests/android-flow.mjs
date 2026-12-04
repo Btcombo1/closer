@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { chromium, webkit, devices } from "playwright-core";
@@ -56,7 +57,7 @@ const spec = specs[target];
 if (!spec) throw new Error(`Unknown target ${target}`);
 const browser = spec.engine === "webkit"
   ? await webkit.launch({ headless: true })
-  : await chromium.launch({ executablePath: "/usr/local/bin/google-chrome", headless: true });
+  : await chromium.launch(existsSync("/usr/local/bin/google-chrome") ? { executablePath: "/usr/local/bin/google-chrome", headless: true } : { headless: true });
 const device = devices[spec.device];
 const passphrase = "shared-secret-passphrase";
 const token = "github_pat_androidflow123456";

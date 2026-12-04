@@ -1,4 +1,4 @@
-const CACHE = "closer-v14";
+const CACHE = "closer-v15";
 const ASSETS = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const ASSETS = [
   "./js/dates.js",
   "./js/justus.js",
   "./js/presence.js",
+  "./js/safety.js",
   "./js/vendor/qrcode.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

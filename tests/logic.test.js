@@ -527,3 +527,102 @@ test("an unfinished acknowledgment is not readable on the wire", async () => {
   assert.equal(opened.journal[0].ack.text, "secret ack draft");
   assert.equal(opened.journal[0].text, "shared entry");
 });
+
+/* ---------- v15 words safety ---------- */
+import { repairFinished, collectWords } from "../js/logic.js";
+
+const T = Date.parse("2026-12-03T22:00:00Z");
+const MIN10 = 10 * 60 * 1000;
+
+test("v15: a provably finished entry (finishedAt set) is finished again; a real draft is never published", () => {
+  const state = normalizeState({
+    journal: [
+      { id: "j1", by: "tabby", text: "shared", finished: true, visibility: "shared", finishedAt: T, updatedAt: T,
+        ack: { text: "Dec 3 response", finished: false, finishedAt: T + 5, by: "brandon", updatedAt: T + 10 } },
+      { id: "j2", by: "tabby", text: "shared 2", finished: true, visibility: "shared", finishedAt: T, updatedAt: T,
+        ack: { text: "real draft", finished: false, by: "brandon", updatedAt: T + 10 } },
+      { id: "j3", by: "tabby", text: "tabby draft", finished: false, updatedAt: T },
+      { id: "j4", by: "tabby", removed: true, removedAt: T, finishedAt: T, text: "", finished: false },
+    ],
+    questions: [
+      { id: "q1", author: "tabby", text: "asked", finished: false, finishedAt: T, status: "draft", updatedAt: T + 1, thread: [] },
+      { id: "q2", author: "tabby", private: true, iv: "x", ct: "y", finished: false, finishedAt: T, updatedAt: T, thread: [] },
+    ],
+  });
+  assert.equal(repairFinished(state), 2);
+  assert.equal(state.journal[0].ack.finished, true);
+  assert.equal(state.journal[1].ack.finished, false, "a draft with no finishedAt stays a draft");
+  assert.equal(state.journal[2].finished, false);
+  assert.equal(state.journal[3].finished, false, "a deleted entry stays deleted");
+  assert.equal(state.questions[0].finished, true);
+  assert.equal(state.questions[0].status, "waiting");
+  assert.equal(state.questions[1].finished, false, "sealed words that cannot be read are not guessed");
+});
+
+test("v15: a draft with words survives an empty copy, whichever phone clock is ahead by 10 minutes", () => {
+  for (const skew of [MIN10, -MIN10]) {
+    const mine = { questions: [{ id: "q", author: "tabby", text: "my question", finished: false, updatedAt: T, thread: [
+      { id: "m", author: "tabby", role: "followup", text: "my follow-up", finished: false, updatedAt: T },
+    ] }] };
+    const stale = { questions: [{ id: "q", author: "tabby", private: true, finished: false, updatedAt: T + skew, thread: [
+      { id: "m", author: "tabby", role: "followup", private: true, finished: false, updatedAt: T + skew },
+    ] }] };
+    for (const [a, b] of [[mine, stale], [stale, mine]]) {
+      const merged = mergeState(a, b);
+      assert.equal(merged.questions[0].text, "my question", `skew ${skew}`);
+      assert.equal(merged.questions[0].thread[0].text, "my follow-up", `skew ${skew}`);
+    }
+  }
+});
+
+test("v15: Brandon deleting his reply never touches Tabby's question or her later note, with clocks 10 minutes apart", () => {
+  for (const skew of [MIN10, -MIN10]) {
+    const brandonPhone = { questions: [{ id: "q", author: "tabby", text: "her question", finished: true, finishedAt: T, status: "answered", updatedAt: T, thread: [
+      { id: "a1", removed: true, removedAt: T + 100 + skew, updatedAt: T + 100 + skew, text: "", finished: false, author: "brandon", role: "answer" },
+    ] }] };
+    const tabbyPhone = { questions: [{ id: "q", author: "tabby", text: "her question", finished: true, finishedAt: T, status: "answered", updatedAt: T, thread: [
+      { id: "a1", author: "brandon", role: "answer", text: "his reply", finished: true, finishedAt: T + 50, updatedAt: T + 50 },
+      { id: "f1", author: "tabby", role: "followup", text: "her new note", finished: true, finishedAt: T + 200, updatedAt: T + 200 },
+    ] }] };
+    for (const [a, b] of [[brandonPhone, tabbyPhone], [tabbyPhone, brandonPhone]]) {
+      const merged = mergeState(a, b);
+      const q = merged.questions[0];
+      assert.equal(q.removed, undefined);
+      assert.equal(q.text, "her question");
+      assert.equal(q.thread.find((m) => m.id === "f1").text, "her new note");
+      assert.equal(q.thread.find((m) => m.id === "a1").removed, true);
+      const view = stripForeignDrafts(merged, "tabby");
+      assert.equal(view.questions[0].thread.find((m) => m.id === "f1").text, "her new note");
+    }
+  }
+});
+
+test("v15: Recover lists only this person's words, including deleted records that still hold text", () => {
+  const state = normalizeState({
+    days: { w1d1: { tabby: { text: "tabby step", finished: false }, brandon: { text: "brandon step", finished: true } } },
+    journal: [{ id: "j", by: "tabby", text: "tabby journal", finished: true, visibility: "shared", ack: { text: "brandon ack", by: "brandon" } }],
+    questions: [{ id: "q", author: "tabby", text: "tabby q", thread: [
+      { id: "m1", author: "brandon", role: "answer", text: "brandon answer" },
+      { id: "m2", author: "tabby", role: "followup", removed: true, text: "typed into a tombstone" },
+    ] }],
+  });
+  const tabby = collectWords(state, "tabby").map((r) => r.text);
+  const brandon = collectWords(state, "brandon").map((r) => r.text);
+  assert.deepEqual(tabby.sort(), ["tabby journal", "tabby q", "tabby step", "typed into a tombstone"].sort());
+  assert.deepEqual(brandon.sort(), ["brandon ack", "brandon answer", "brandon step"].sort());
+});
+
+test("v15: Version 14 data upgrades without losing or publishing anything", () => {
+  const v14 = {
+    v: 1,
+    journal: [{ id: "j", by: "tabby", text: "line", finished: true, visibility: "shared", finishedAt: T, updatedAt: T,
+      ack: { text: "Dec 3", finished: false, finishedAt: T + 1, by: "brandon", updatedAt: T + 2 } }],
+    questions: [{ id: "q", author: "tabby", text: "draft q", finished: false, status: "draft", updatedAt: T, thread: [] }],
+  };
+  const state = normalizeState(v14);
+  repairFinished(state);
+  assert.equal(state.journal[0].ack.finished, true);
+  assert.equal(state.journal[0].ack.text, "Dec 3");
+  assert.equal(state.questions[0].finished, false);
+  assert.equal(state.questions[0].text, "draft q");
+});

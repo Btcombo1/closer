@@ -187,7 +187,12 @@ function removalStamp(item) {
   return item.removedAt || item.updatedAt || 0;
 }
 
-function preferRemoval(a, b) {
+/**
+ * sticky: the record has its own id and is never reused after a delete, and a
+ * finished one can no longer be edited, so its owner’s delete wins even when
+ * the two phone clocks disagree.
+ */
+function preferRemoval(a, b, sticky = false) {
   if (!a || !b) return null;
   const ar = removalStamp(a);
   const br = removalStamp(b);
@@ -195,7 +200,7 @@ function preferRemoval(a, b) {
   if (ar && br) return tombstone((br >= ar ? b : a));
   const tomb = ar ? a : b;
   const live = ar ? b : a;
-  if ((live?.updatedAt || 0) > (ar || br)) return null;
+  if (!(sticky && live?.finished) && (live?.updatedAt || 0) > (ar || br)) return null;
   return tombstone({
     ...tomb,
     id: tomb.id || live?.id,
@@ -208,7 +213,7 @@ function preferRemoval(a, b) {
 function mergeJournalAck(a, b) {
   if (!a) return b || null;
   if (!b) return a || null;
-  const gone = preferRemoval(a, b);
+  const gone = preferRemoval(a, b, true);
   if (gone) return gone;
   const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
   const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
@@ -226,7 +231,7 @@ function mergeJournalAck(a, b) {
 function mergeJournalEntry(a, b) {
   if (!a) return b || null;
   if (!b) return a || null;
-  const gone = preferRemoval(a, b);
+  const gone = preferRemoval(a, b, true);
   if (gone) return gone;
   const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
   const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
@@ -245,14 +250,21 @@ function mergeJournalEntry(a, b) {
   };
 }
 
-function mergeAnswer(a, b) {
+function mergeAnswer(a, b, sticky = false) {
   if (!a) return b || null;
   if (!b) return a || null;
-  const gone = preferRemoval(a, b);
+  const gone = preferRemoval(a, b, sticky);
   if (gone) return gone;
   const af = !!a.finished;
   const bf = !!b.finished;
   if (af !== bf) return af ? a : b;
+  if (!af) {
+    // Two drafts: never let an empty copy (stripped or stale) beat one that carries words,
+    // whatever the phone clocks say.
+    const aw = hasWords(a) || !!a.ct;
+    const bw = hasWords(b) || !!b.ct;
+    if (aw !== bw) return aw ? a : b;
+  }
   return newer(a, b);
 }
 
@@ -535,10 +547,10 @@ export function mergeState(local, remote) {
     projects: unionById(a.projects, b.projects, (x, y) => preferRemoval(x, y) || newer(x, y)),
     budget: newer(a.budget, b.budget),
     questions: unionById(a.questions, b.questions, (x, y) => {
-      const gone = preferRemoval(x, y);
+      const gone = preferRemoval(x, y, true);
       if (gone) return { ...gone, thread: (x.thread || y.thread || []).map((m) => tombstone(m)) };
-      const base = mergeAnswer(x, y);
-      base.thread = unionById(x.thread || [], y.thread || [], (m, n) => mergeAnswer(m, n));
+      const base = { ...mergeAnswer(x, y, true) };
+      base.thread = unionById(x.thread || [], y.thread || [], (m, n) => mergeAnswer(m, n, true));
       if (x.status === "closed" || y.status === "closed") base.status = "closed";
       else if (x.status === "answered" || y.status === "answered") base.status = base.status || "answered";
       return base;
@@ -1304,4 +1316,117 @@ export function hasEmbeddedImage(state) {
 
 export function newId(prefix = "id") {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-4)}`;
+}
+
+/* ---------- Words safety (v15) ---------- */
+
+function msgOwner(m) {
+  return m?.author || (m?.role === "answer" ? "brandon" : "tabby");
+}
+
+function hasWords(r) {
+  if (!r) return false;
+  return !!(String(r.text || "").trim() || String(r.helping || "").trim() || String(r.criticism || "").trim());
+}
+
+/**
+ * Everything this person has written that sits in the state, as plain rows.
+ * Includes deleted records that still carry text, so nothing can hide.
+ */
+export function collectWords(state, who) {
+  const s = state || {};
+  const rows = [];
+  const add = (key, place, rec, ref, text) => {
+    const words = String(text ?? rec?.text ?? "").trim();
+    if (!words) return;
+    rows.push({
+      key,
+      place,
+      text: words,
+      finished: !!rec?.finished,
+      removed: !!rec?.removed,
+      updatedAt: rec?.updatedAt || rec?.finishedAt || rec?.at || 0,
+      ref,
+    });
+  };
+  for (const [dayId, day] of Object.entries(s.days || {})) {
+    if (day?.[who]) add(`answer:${dayId}:${who}`, "Today’s step", day[who], { kind: "answer", day: dayId, who });
+    if (who === "tabby") {
+      for (const [partId, part] of Object.entries(day?.parts || {})) {
+        if (part?.tabby) add(`part:${dayId}:${partId}`, "Today’s step", part.tabby, { kind: "part", day: dayId, part: partId });
+      }
+    }
+    const side = day?.exercise?.[who];
+    if (side) {
+      for (const field of ["helping", "criticism"]) {
+        if (String(side[field] || "").trim()) add(`ex:${dayId}:${field}`, "Today’s step", side, { kind: "exercise", day: dayId, field }, side[field]);
+      }
+    }
+  }
+  for (const entry of s.journal || []) {
+    if ((entry?.by || "tabby") === who) add(`journal:${entry.id}`, "Journal", entry, { kind: "journal", id: entry.id });
+    if (who === "brandon" && entry?.ack) add(`ack:${entry.id}`, "Journal, your response", entry.ack, { kind: "ack", id: entry.id });
+  }
+  for (const q of s.questions || []) {
+    if (writingOwner(q, "tabby") === who) add(`ask:${q.id}`, "Ask Brandon", q, { kind: "ask", id: q.id });
+    for (const m of q?.thread || []) {
+      if (msgOwner(m) === who) add(`reply:${q.id}:${m.id}`, "Ask Brandon, a reply", m, { kind: "reply", id: q.id, mid: m.id });
+    }
+  }
+  for (const [phase, seal] of Object.entries(s.phaseSeals || {})) {
+    for (const item of seal?.additions || []) {
+      if ((item?.by || "tabby") === who) add(`add:${phase}:${item.id}`, "Added later to a step", item, { kind: "addition", phase, id: item.id });
+    }
+  }
+  if (who === "brandon") {
+    for (const item of s.affirmations || []) add(`aff:${item.id}`, "Affirmations for Tabby", item, { kind: "affirmation", id: item.id });
+  }
+  const c = s.closure || {};
+  const fields = who === "brandon" ? ["brandonHeard"] : ["said", "released", "keeping"];
+  for (const field of fields) {
+    if (String(c[field] || "").trim()) add(`closure:${field}`, "Closure", { text: c[field], updatedAt: c[`${field}At`] || 0 }, { kind: "closure", field });
+  }
+  return rows;
+}
+
+/**
+ * Mark finished again anything that provably was finished: it has a finishedAt
+ * stamp (only the I’m finished tap sets one), its words, and is not deleted.
+ * A real draft (no finishedAt) is never published. Returns how many were fixed.
+ */
+export function repairFinished(state) {
+  let fixed = 0;
+  const fix = (r, extra) => {
+    if (!r || r.removed || r.finished || !r.finishedAt || r.ct || !hasWords(r)) return;
+    r.finished = true;
+    r.private = false;
+    if (extra) extra(r);
+    fixed += 1;
+  };
+  for (const day of Object.values(state?.days || {})) {
+    for (const who of ["tabby", "brandon"]) {
+      fix(day?.[who]);
+      fix(day?.exercise?.[who]);
+    }
+    for (const part of Object.values(day?.parts || {})) {
+      fix(part?.tabby);
+      fix(part?.brandon);
+    }
+  }
+  for (const entry of state?.journal || []) {
+    fix(entry, (e) => {
+      if (!e.visibility || e.visibility === "draft") e.visibility = e.share ? "shared" : "private";
+    });
+    if (entry?.ack && !entry.removed) fix(entry.ack);
+  }
+  for (const q of state?.questions || []) {
+    fix(q, (x) => {
+      if (!x.status || x.status === "draft") x.status = "waiting";
+    });
+    for (const m of q?.thread || []) fix(m);
+  }
+  for (const seal of Object.values(state?.phaseSeals || {})) {
+    for (const item of seal?.additions || []) fix(item);
+  }
+  return fixed;
 }
