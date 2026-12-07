@@ -8,7 +8,7 @@ import { allIdeas as justIdeas, INTRO as JUST_INTRO, PROMPTS as JUST_PROMPTS, LI
 import { INTRO as BE_INTRO, challengeFor, reconnectFor } from "./presence.js";
 import * as safety from "./safety.js";
 
-const APP_VERSION = "16";
+const APP_VERSION = "17";
 
 const app = {
   settings: db.loadSettings(),
@@ -856,6 +856,16 @@ function entryStateName(entry) {
   return "Private";
 }
 
+function journalShareControls(entry) {
+  if (!entry || entry.removed || !owns(entry, "tabby") || !entry.finished) return "";
+  const other = otherName();
+  if (entryStateName(entry) === "Shared") {
+    return `<button class="text-btn" type="button" data-action="ask-unshare" data-id="${esc(entry.id)}">Make private</button>`;
+  }
+  if (!String(entry.text || "").trim() && !entry.ct) return "";
+  return `<button class="primary full" type="button" data-action="ask-share" data-id="${esc(entry.id)}">Share with ${esc(other)}</button>`;
+}
+
 function whenLabel(stamp) {
   if (!stamp) return "No date yet";
   return new Date(stamp).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -898,12 +908,14 @@ function findEntries() {
           ? "Still a draft. The other person cannot see it."
           : "Still a draft. You cannot see it yet."
         : state === "Private"
-          ? "Private. Only the writer can read it."
+          ? mine
+            ? "Private. Only you can read it. You can share it any time."
+            : "Private. Only the writer can read it."
           : "Shared.";
     const preview = (mine || state === "Shared") && entry.text ? `<p>${nl(String(entry.text).slice(0, 180))}</p>` : "";
     const finishOwn = mine && state === "Draft" ? `<button class="primary full" type="button" data-action="finish-journal" data-source="list" data-id="${esc(entry.id)}">I’m finished</button>` : "";
     items.push(
-      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p>${finishOwn}${mine ? ownDelete("journal", { id: entry.id }) : ""}</article>`
+      `<article class="card find-entry"><p><strong>${person}</strong> · ${esc(whenLabel(entry.finishedAt || entry.updatedAt || entry.at))} · ${state}</p><p class="quiet small">${hint}</p>${preview}<p class="sync-line">${esc(entrySyncLine(entry.updatedAt))}</p>${finishOwn}${journalShareControls(entry)}${mine ? ownDelete("journal", { id: entry.id }) : ""}</article>`
     );
     if (!entry.ack || entry.ack.removed) continue;
     const ackState = entry.ack.finished ? (entry.ack.text ? "Shared" : "Private") : "Draft";
@@ -928,7 +940,7 @@ function viewJournal() {
   const draft = (app.state.journal || []).find((e) => (e.by || "tabby") === who && !e.finished && !e.removed) || null;
   // Everyone always gets a box to write in. It is never hidden by what the other person wrote or finished.
   const form = `<div class="card">${draftBadge()}
-      <p class="quiet">This is still a draft. ${other} cannot see it. Tap I’m finished when you want it kept. Check Share only if ${other === "Tabby" ? "she" : "he"} should be able to read it after that.</p>
+      <p class="quiet">This is still a draft. ${other} cannot see it. Tap I’m finished when you want it kept. Check Share if ${other === "Tabby" ? "she" : "he"} should be able to read it after that. You can also share a finished entry later.</p>
       <label>Get it all out<textarea data-save="journal-live" data-id="${esc(draft?.id || "")}">${esc(draft?.text || "")}</textarea></label>
       <label class="check"><input data-save="journal-share" data-id="${esc(draft?.id || "")}" type="checkbox" ${draft?.share ? "checked" : ""}> <span>Share with ${other} after I mark this finished</span></label>
       ${draft?.updatedAt ? `<p class="sync-line">${esc(entrySyncLine(draft.updatedAt))}</p>` : ""}
@@ -946,7 +958,8 @@ function viewJournal() {
       if (!text && !mine) return "";
       const state = entryStateName(e);
       const finishOwn = mine && !e.finished ? `<button class="primary full" type="button" data-action="finish-journal" data-source="list" data-id="${esc(e.id)}">I’m finished</button>` : "";
-      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${finishOwn}${mine ? ownDelete("journal", { id: e.id }) : ""}${journalAckBlock(e, who)}</article>`;
+      const shareNote = mine && e.finished ? (state === "Shared" ? `<p class="quiet small">Shared with ${other}. You can make it private again, but ${other === "Tabby" ? "she" : "he"} may already have read it.</p>` : `<p class="quiet small">Only you can see this. You can share it any time.</p>`) : "";
+      return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p>${shareNote}<p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${finishOwn}${journalShareControls(e)}${mine ? ownDelete("journal", { id: e.id }) : ""}${journalAckBlock(e, who)}</article>`;
     })
     .join("");
   const shared = (app.state.journal || []).filter((e) => !e.removed && (e.by || "tabby") === "tabby" && e.finished && e.visibility === "shared" && e.text);
@@ -1641,6 +1654,10 @@ function handle(action, btn) {
   if (action === "ask-delete") askDelete(btn);
   if (action === "confirm-delete") runFinish(confirmDelete());
   if (action === "finish-journal") runFinish(finishJournal(btn.dataset.id, btn.dataset.source === "list"));
+  if (action === "ask-share") askShareJournal(btn.dataset.id);
+  if (action === "confirm-share") runFinish(shareJournal(btn.dataset.id));
+  if (action === "ask-unshare") askUnshareJournal(btn.dataset.id);
+  if (action === "confirm-unshare") runFinish(unshareJournal(btn.dataset.id));
   if (action === "finish-ack") runFinish(finishAck(btn.dataset.id));
   if (action === "finish-ask") runFinish(finishAsk(btn.dataset.id, btn.dataset.source === "list"));
   if (action === "restore-words") restoreWords(btn.dataset.seq);
@@ -2068,6 +2085,71 @@ async function finishJournal(id, fromList = false) {
   showSaved(text, share ? "journal-shared" : "journal-private", "#/journal");
   markEdit();
   await saveAndSync();
+}
+
+function askShareJournal(id) {
+  const other = otherName();
+  app.sheet = `<div class="sheet"><div class="panel"><h2>Share with ${esc(other)}</h2><p>${esc(other)} will be able to read this after it sends.</p><button class="primary full" type="button" data-action="confirm-share" data-id="${esc(id)}">Share with ${esc(other)}</button><button class="ghost full" type="button" data-action="close-sheet">Keep it private</button></div></div>`;
+  render();
+}
+
+function askUnshareJournal(id) {
+  const other = otherName();
+  const they = profile() === "brandon" ? "she" : "he";
+  app.sheet = `<div class="sheet"><div class="panel"><h2>Make this private</h2><p>${esc(other)} may already have read it. Making it private now cannot take that back. It will be hidden from ${they} after the next sync.</p><button class="primary full" type="button" data-action="confirm-unshare" data-id="${esc(id)}">Make private</button><button class="ghost full" type="button" data-action="close-sheet">Keep it shared</button></div></div>`;
+  render();
+}
+
+async function setJournalVisibility(id, share) {
+  const findEntry = () => (app.state.journal || []).find((item) => item.id === id && !item.removed);
+  let entry = findEntry();
+  if (!entry || !owns(entry, "tabby")) {
+    app.banner = share ? "You can share only your own entry." : "You can make only your own entry private.";
+    render();
+    return;
+  }
+  if (!entry.finished) {
+    app.banner = "Finish this one first, then you can share it.";
+    render();
+    return;
+  }
+  const opened = await revealOwn(entry, true);
+  entry = findEntry() || entry;
+  const text = String(opened?.text || entry.text || "").trim();
+  if (!text) {
+    app.banner = "This entry is locked on this phone, so it cannot be shared from here.";
+    render();
+    return;
+  }
+  const other = otherName();
+  Object.assign(entry, {
+    text,
+    share,
+    finished: true,
+    visibility: share ? "shared" : "private",
+    private: false,
+    ct: undefined,
+    iv: undefined,
+    updatedAt: Date.now(),
+  });
+  if (share) {
+    app.banner = navigator.onLine
+      ? `Shared. ${other} can read this after it sends.`
+      : `Shared. Saved on this phone. ${other} will see it when it sends.`;
+    showSaved(text, "journal-shared", "#/journal");
+  } else {
+    app.banner = `This is private again. ${other} will not see it after the next sync. If ${profile() === "brandon" ? "she" : "he"} already read it, that cannot be taken back.`;
+  }
+  markEdit();
+  await saveAndSync();
+}
+
+async function shareJournal(id) {
+  return setJournalVisibility(id, true);
+}
+
+async function unshareJournal(id) {
+  return setJournalVisibility(id, false);
 }
 
 async function finishAck(id) {

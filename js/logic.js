@@ -236,15 +236,23 @@ function mergeJournalEntry(a, b) {
   const withText = [a, b].filter((item) => typeof item.text === "string" && item.text.trim());
   const textPick = withText.sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
   const newerEntry = (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a;
-  const visibility = textPick?.visibility || newerEntry.visibility || "private";
+  // Visibility follows the later change, so a later Share or Make private sticks.
+  // A later Make private must not carry the old shared plaintext onto the wire.
+  // Text still comes from a private copy that has the words, so a sealed stub cannot erase the owner's draft.
+  const visibility = newerEntry.visibility || textPick?.visibility || "private";
+  const shared = visibility === "shared";
+  const privateWords = withText
+    .filter((item) => item.visibility !== "shared")
+    .sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
+  const text = shared ? (textPick?.text || "") : (privateWords?.text || "");
   return {
     ...newerEntry,
-    text: textPick?.text || "",
+    text,
     finished: !!(a.finished || b.finished),
     finishedAt: a.finishedAt || b.finishedAt || newerEntry.finishedAt || null,
-    visibility,
-    share: visibility === "shared" || !!(a.share || b.share),
-    private: !textPick,
+    visibility: shared ? "shared" : "private",
+    share: shared,
+    private: shared ? false : !text,
     ack: a.ack || b.ack ? mergeJournalAck(a.ack, b.ack) : undefined,
     updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
   };
@@ -771,6 +779,19 @@ export function describeNew(prevIds, state, viewer) {
       if (id.startsWith("j:")) return `${name} shared a journal entry.`;
       return `${name} marked something finished. Your turn.`;
     });
+}
+
+export function stripPrivateJournalPlaintext(state) {
+  const copy = structuredClone(normalizeState(state));
+  copy.journal = (copy.journal || []).map((entry) => {
+    if (!entry || entry.removed) return entry;
+    if (entry.finished && entry.visibility !== "shared") {
+      const { text, ...rest } = entry;
+      return { ...rest, private: true };
+    }
+    return entry;
+  });
+  return copy;
 }
 
 export function stripForeignDrafts(state, viewer) {

@@ -163,7 +163,7 @@ export async function syncNow({
   photoStore,
   retries = 3,
 }) {
-  const { mergeState } = await import("./logic.js");
+  const { mergeState, stripPrivateJournalPlaintext } = await import("./logic.js");
   let local = localState;
   let repoChecked = false;
   for (let attempt = 0; attempt < retries; attempt++) {
@@ -187,7 +187,7 @@ export async function syncNow({
         throw err;
       }
     }
-    const merged = remoteState ? mergeState(local, remoteState) : local;
+    const merged = stripPrivateJournalPlaintext(remoteState ? mergeState(local, remoteState) : local);
     local = merged;
     const changed = !remoteState || canonical(merged) !== canonical(remoteState);
     if (!changed) {

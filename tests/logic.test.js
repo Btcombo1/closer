@@ -22,6 +22,7 @@ import {
   textToFinish,
   partnerStatus,
   stripForeignDrafts,
+  stripPrivateJournalPlaintext,
   describeNew,
   visibleFinishedIds,
 } from "../js/logic.js";
@@ -526,6 +527,56 @@ test("an unfinished acknowledgment is not readable on the wire", async () => {
   const opened = await unsealForAuthor(sealed, key, "brandon");
   assert.equal(opened.journal[0].ack.text, "secret ack draft");
   assert.equal(opened.journal[0].text, "shared entry");
+});
+
+
+test("v17: a later share and a later make-private stick, and the words are kept", () => {
+  const privateCopy = { id: "j1", by: "brandon", text: "said later", finished: true, finishedAt: 10, visibility: "private", share: false, updatedAt: 10 };
+  const sharedLater = { id: "j1", by: "brandon", text: "said later", finished: true, finishedAt: 10, visibility: "shared", share: true, updatedAt: 30 };
+  const shared = mergeState({ journal: [privateCopy] }, { journal: [sharedLater] }).journal[0];
+  assert.equal(shared.visibility, "shared");
+  assert.equal(shared.share, true);
+  assert.equal(shared.text, "said later");
+  assert.equal(shared.finished, true);
+
+  const unshared = { id: "j1", by: "brandon", finished: true, finishedAt: 10, visibility: "private", share: false, private: true, updatedAt: 50 };
+  const afterUnshare = mergeState({ journal: [sharedLater] }, { journal: [unshared] }).journal[0];
+  assert.equal(afterUnshare.visibility, "private");
+  assert.equal(afterUnshare.share, false);
+  assert.equal(afterUnshare.text || "", "");
+  const ownerLocal = { id: "j1", by: "brandon", text: "said later", finished: true, finishedAt: 10, visibility: "private", share: false, updatedAt: 50 };
+  const keptByOwner = mergeState({ journal: [sharedLater] }, { journal: [ownerLocal] }).journal[0];
+  assert.equal(keptByOwner.text, "said later");
+  const hiddenFromTabby = stripForeignDrafts({ journal: [keptByOwner] }, "tabby").journal[0];
+  assert.equal(hiddenFromTabby.text, undefined);
+  assert.equal(hiddenFromTabby.private, true);
+  const keptByBrandon = stripForeignDrafts({ journal: [keptByOwner] }, "brandon").journal[0];
+  assert.equal(keptByBrandon.text, "said later");
+});
+
+test("v17: making an entry private does not leave its words in the shared file", () => {
+  const shared = { id: "j1", by: "brandon", text: "said later", finished: true, visibility: "shared", share: true, updatedAt: 30 };
+  const sealedPrivate = { id: "j1", by: "brandon", finished: true, visibility: "private", share: false, private: true, ct: "cipher", iv: "iv", updatedAt: 50 };
+  const merged = stripPrivateJournalPlaintext(mergeState({ journal: [shared] }, { journal: [sealedPrivate] }));
+  assert.equal(merged.journal[0].visibility, "private");
+  assert.equal(merged.journal[0].text, undefined);
+  assert.equal(JSON.stringify(merged).includes("said later"), false);
+  assert.equal(merged.journal[0].ct, "cipher");
+});
+
+test("v17: a finished private journal entry stays encrypted on the wire until it is shared", async () => {
+  const key = await generateJournalKey();
+  const entry = { id: "j1", by: "brandon", text: "keep this private", finished: true, finishedAt: 10, visibility: "private", share: false, updatedAt: 10 };
+  const sealed = await sealForWire({ journal: [entry] }, key, "brandon");
+  assert.equal(JSON.stringify(sealed).includes("keep this private"), false);
+  assert.equal(sealed.journal[0].visibility, "private");
+  const opened = await unsealForAuthor(sealed, key, "brandon");
+  assert.equal(opened.journal[0].text, "keep this private");
+  const shared = await sealForWire({ journal: [{ ...entry, visibility: "shared", share: true, private: false, updatedAt: 40 }] }, key, "brandon");
+  assert.equal(JSON.stringify(shared).includes("keep this private"), true);
+  assert.equal(shared.journal[0].visibility, "shared");
+  const tabbyCopy = stripForeignDrafts(shared, "tabby");
+  assert.equal(tabbyCopy.journal[0].text, "keep this private");
 });
 
 /* ---------- v15 words safety ---------- */

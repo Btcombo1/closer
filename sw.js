@@ -1,4 +1,4 @@
-const CACHE = "closer-v16";
+const CACHE = "closer-v17";
 const ASSETS = [
   "./",
   "./index.html",
