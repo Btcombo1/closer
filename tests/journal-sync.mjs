@@ -161,7 +161,8 @@ try {
   check(draftView.includes("Draft"), "Tabby's draft is not labeled Draft");
   check(/cannot see/i.test(draftView), "Tabby is not told the other person cannot see a draft");
   check(draftView.includes("Find an entry"), "Find an entry is missing");
-  check((await brandon.page.locator("textarea[data-save='journal-live']").count()) === 0, "Brandon got Tabby's writing box");
+  check((await brandon.page.locator("textarea[data-save='journal-live']").count()) === 1, "Brandon has no writing box of his own (v16)");
+  check((await brandon.page.locator("textarea[data-save='journal-live']").inputValue()) === "", "Brandon's own box shows Tabby's words");
 
   await press(tabby.page.locator("[data-action='finish-journal']"));
   await tabby.page.waitForFunction(() => document.body.innerText.includes("Private"));
@@ -192,10 +193,10 @@ try {
   await press(tabby.page.locator("[data-action='finish-journal']"));
   await brandon.page.locator("textarea[data-save='journal-ack']").fill("Ack from Brandon");
   await press(brandon.page.locator("[data-action='finish-ack']"));
-  await brandon.page.waitForFunction(() => !document.querySelector("textarea[data-save='journal-ack']") && !document.querySelector("textarea[data-save='journal-live']"));
+  await brandon.page.waitForFunction(() => !document.querySelector("textarea[data-save='journal-ack']"));
   const afterFinish = await bodyText(brandon.page);
   check(/Waiting on Tabby|You’re done|You're done/.test(afterFinish), "Brandon did not get a done / waiting state");
-  check(!afterFinish.includes("Get it all out"), "Brandon saw Tabby's journal box");
+  check((await brandon.page.locator("textarea[data-save='journal-live']").count()) === 1, "Brandon lost his own journal box after finishing a response");
   check((await brandon.page.locator("#reload-step").count()) === 0, "The step reload appeared on a normal finish");
   const more = brandon.page.locator("nav button", { hasText: "More" });
   await press(more);
@@ -222,7 +223,7 @@ try {
   check(brandonText.includes("Evening note from Tabby"), "Brandon cannot see Tabby's later entry");
   check(brandonText.includes("Ack from Brandon"), "Brandon's response was dropped");
   check(brandonText.includes("Draft") && brandonText.includes("Shared"), "Find an entry is missing Draft and Shared");
-  check((await brandon.page.locator("textarea[data-save='journal-live']").count()) === 0, "Brandon has Tabby's box after sync");
+  check((await brandon.page.locator("textarea[data-save='journal-live']").count()) === 1, "Brandon should have exactly his own box after sync");
 
   const stored = files.get("state.json");
   const opened = await decryptJson(JSON.parse(Buffer.from(stored.b64, "base64").toString("utf8")), passphrase);
@@ -231,7 +232,7 @@ try {
   check(blob.includes("Ack from Brandon"), "The saved file lost Brandon's response");
   check(blob.includes("Please hear this shared line"), "The saved file lost the earlier shared entry");
   check(!blob.includes("Hidden draft line"), "A private entry was stored in the clear");
-  check((await brandon.page.locator("[data-kind='journal']").count()) === 0, "Brandon saw Delete on Tabby's journal entry");
+  check((await brandon.page.locator("[data-kind='journal'][data-id]").count()) === 0, "Brandon saw Delete on Tabby's journal entry");
 
   await tabby.page.locator("textarea[data-save='journal-live']").fill("Scratch draft to delete");
   await tabby.page.waitForTimeout(300);

@@ -372,7 +372,7 @@ try {
   check(upRec.includes("Brandon's Dec 3 response"), "Recover does not list the Dec 3 response");
   check(!/github_pat|shared-secret/.test(upRec), "Recover showed a secret");
   await open(up.page, "#/settings");
-  check((await text(up.page)).includes("Version 15"), "Settings does not say Version 15");
+  check((await text(up.page)).includes("Version 16"), "Settings does not say Version 16");
   check((await text(up.page)).includes("Recover lost words"), "Settings has no Recover lost words");
   await up.context.close();
 } catch (err) {

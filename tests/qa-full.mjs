@@ -29,7 +29,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === "/seed.html") {
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><body><script>
-      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12","closer-v13","closer-v14"];
+      const names = ["closer-v8","closer-v9","closer-v10","closer-v11","closer-v12","closer-v13","closer-v14","closer-v15"];
       Promise.all(names.map((name) => caches.open(name).then((cache) => cache.put("./old-" + name, new Response("old"))))).then(() => {
         const open = indexedDB.open("closer", 1);
         open.onupgradeneeded = () => {
@@ -266,12 +266,12 @@ try {
   await upPage
     .waitForFunction(async () => {
       const names = await caches.keys();
-      return names.includes("closer-v15") && !names.some((n) => /^closer-v(8|9|1[0-4])$/.test(n));
+      return names.includes("closer-v16") && !names.some((n) => /^closer-v(8|9|1[0-5])$/.test(n));
     }, null, { timeout: 10000, polling: 250 })
     .catch(() => {});
   const keys = await upPage.evaluate(async () => caches.keys());
-  check(keys.includes("closer-v15"), `v15 cache missing (${keys.join(",")})`);
-  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12", "closer-v13", "closer-v14"].includes(name)), `stale cache kept (${keys.join(",")})`);
+  check(keys.includes("closer-v16"), `v16 cache missing (${keys.join(",")})`);
+  check(!keys.some((name) => ["closer-v8", "closer-v9", "closer-v10", "closer-v11", "closer-v12", "closer-v13", "closer-v14", "closer-v15"].includes(name)), `stale cache kept (${keys.join(",")})`);
   await up.close();
 
   const guide = await phone("tabby", { guide: true });
@@ -328,7 +328,7 @@ try {
     await tapTargets(tabby.page, hash);
   }
   await tabby.page.goto(`${origin}/#/settings`);
-  check((await text(tabby.page)).includes("Version 15"), "Settings does not say Version 15");
+  check((await text(tabby.page)).includes("Version 16"), "Settings does not say Version 16");
   await tabby.page.goto(`${origin}/#/about`);
   check(/counselor/i.test(await text(tabby.page)), "counselor note missing");
 

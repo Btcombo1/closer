@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/logic.test.js",
-    "qa": "node tests/qa-full.mjs samsung && node tests/qa-full.mjs pixel && node tests/journal-sync.mjs samsung && node tests/journal-sync.mjs pixel && node tests/words-safety.mjs samsung && node tests/words-safety.mjs pixel",
+    "qa": "node tests/qa-full.mjs samsung && node tests/qa-full.mjs pixel && node tests/journal-sync.mjs samsung && node tests/journal-sync.mjs pixel && node tests/words-safety.mjs samsung && node tests/words-safety.mjs pixel && node tests/journal-box.mjs samsung && node tests/journal-box.mjs pixel",
     "predeploy": "npm test && npm run qa"
   }
 }

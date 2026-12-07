@@ -8,7 +8,7 @@ import { allIdeas as justIdeas, INTRO as JUST_INTRO, PROMPTS as JUST_PROMPTS, LI
 import { INTRO as BE_INTRO, challengeFor, reconnectFor } from "./presence.js";
 import * as safety from "./safety.js";
 
-const APP_VERSION = "15";
+const APP_VERSION = "16";
 
 const app = {
   settings: db.loadSettings(),
@@ -862,6 +862,8 @@ function whenLabel(stamp) {
 }
 
 function journalAckBlock(entry, who) {
+  // A response lives only under Tabby's entries. Brandon's own entries have none.
+  if ((entry.by || "tabby") !== "tabby") return "";
   const ack = entry.ack;
   if (who === "brandon" && entry.finished && entry.visibility === "shared" && entry.text) {
     if (ack?.finished && !ack.removed) {
@@ -922,17 +924,16 @@ function findEntries() {
 function viewJournal() {
   const who = profile();
   const name = who === "brandon" ? "Brandon" : "Tabby";
-  const draft = who === "tabby" ? (app.state.journal || []).find((e) => (e.by || "tabby") === "tabby" && !e.finished && !e.removed) : null;
-  const form =
-    who === "tabby"
-      ? `<div class="card">${draftBadge()}
-      <p class="quiet">This is still a draft. Brandon cannot see it. Tap I’m finished when you want it kept. Check Share only if he should be able to read it after that.</p>
+  const other = who === "brandon" ? "Tabby" : "Brandon";
+  const draft = (app.state.journal || []).find((e) => (e.by || "tabby") === who && !e.finished && !e.removed) || null;
+  // Everyone always gets a box to write in. It is never hidden by what the other person wrote or finished.
+  const form = `<div class="card">${draftBadge()}
+      <p class="quiet">This is still a draft. ${other} cannot see it. Tap I’m finished when you want it kept. Check Share only if ${other === "Tabby" ? "she" : "he"} should be able to read it after that.</p>
       <label>Get it all out<textarea data-save="journal-live" data-id="${esc(draft?.id || "")}">${esc(draft?.text || "")}</textarea></label>
-      <label class="check"><input data-save="journal-share" data-id="${esc(draft?.id || "")}" type="checkbox" ${draft?.share ? "checked" : ""}> <span>Share with Brandon after I mark this finished</span></label>
+      <label class="check"><input data-save="journal-share" data-id="${esc(draft?.id || "")}" type="checkbox" ${draft?.share ? "checked" : ""}> <span>Share with ${other} after I mark this finished</span></label>
       ${draft?.updatedAt ? `<p class="sync-line">${esc(entrySyncLine(draft.updatedAt))}</p>` : ""}
       <button class="primary full" type="button" data-action="finish-journal" data-id="${esc(draft?.id || "")}">I’m finished</button>
-      ${ownDelete("journal", { id: draft?.id || "" })}</div>`
-      : `<p class="quiet">You see an entry only after Tabby marks it finished and chooses to share it. Your response stays yours until you tap I’m finished.</p>`;
+      ${ownDelete("journal", { id: draft?.id || "" })}</div>`;
   const rows = (app.state.journal || [])
     .filter((e) => !e.removed && e !== draft)
     .map((e) => {
@@ -948,12 +949,12 @@ function viewJournal() {
       return `<article class="card">${mine && !e.finished ? draftBadge() : e.finished ? finishedBadge(e) : ""}<p class="small quiet">${state === "Shared" ? "Shared" : "Private"}</p><p>${nl(text)}</p><p class="sync-line">${esc(entrySyncLine(e.updatedAt))}</p>${finishOwn}${mine ? ownDelete("journal", { id: e.id }) : ""}${journalAckBlock(e, who)}</article>`;
     })
     .join("");
-  const shared = (app.state.journal || []).filter((e) => !e.removed && e.finished && e.visibility === "shared" && e.text);
+  const shared = (app.state.journal || []).filter((e) => !e.removed && (e.by || "tabby") === "tabby" && e.finished && e.visibility === "shared" && e.text);
   const waiting =
     who === "brandon" && shared.length > 0 && shared.every((e) => e.ack?.finished)
       ? `<p class="quiet">You’re done with what Tabby has shared. Waiting on Tabby for anything new.</p>`
       : "";
-  return `<div class="view"><h1>Open journal</h1><p class="quiet small">This phone is ${esc(name)}.</p>${form}${waiting}${rows || (who === "brandon" ? "" : `<p class="quiet">Nothing finished here yet. A few honest sentences are enough.</p>`)}${findEntries()}</div>`;
+  return `<div class="view"><h1>Open journal</h1><p class="quiet small">This phone is ${esc(name)}.</p>${form}${waiting}${rows || `<p class="quiet">Nothing finished here yet. A few honest sentences are enough.</p>`}${findEntries()}</div>`;
 }
 
 function viewDates() {
@@ -2061,9 +2062,9 @@ async function finishJournal(id, fromList = false) {
   });
   app.banner = share
     ? navigator.onLine
-      ? "Finished. Brandon can read this after it sends."
+      ? `Finished. ${profile() === "brandon" ? "Tabby" : "Brandon"} can read this after it sends.`
       : "Finished. Saved on this phone. Not sent yet."
-    : "Finished. This one stays private. He cannot see it.";
+    : `Finished. This one stays private. ${profile() === "brandon" ? "She" : "He"} cannot see it.`;
   showSaved(text, share ? "journal-shared" : "journal-private", "#/journal");
   markEdit();
   await saveAndSync();
@@ -2380,7 +2381,7 @@ async function confirmDelete() {
     let entry = (app.state.journal || []).find((item) => item.id === pending.id && !item.removed);
     if (!entry) entry = (app.state.journal || []).find((item) => (item.by || "tabby") === who && !item.finished && !item.removed);
     const typed = boxValue('textarea[data-save="journal-live"]');
-    if (!entry && typed && who === "tabby") entry = ensureJournalDraft(pending.id);
+    if (!entry && typed) entry = ensureJournalDraft(pending.id);
     if (entry && typed && !entry.finished) entry.text = typed;
     if (!entry || !owns(entry, "tabby")) {
       app.banner = "You can delete only your own entry.";
@@ -3161,7 +3162,7 @@ async function scanOnUpdate() {
 
 const SAVED_LABEL = {
   "journal-private": () => ["In Journal. Only you can see this.", ""],
-  "journal-shared": () => ["In Journal, shared.", "Brandon"],
+  "journal-shared": () => ["In Journal, shared.", otherName()],
   ack: () => ["In Journal, under Tabby’s entry.", "Tabby"],
   ask: () => ["In Ask Brandon.", "Brandon"],
   reply: () => ["In Ask Brandon, under this question.", otherName()],
