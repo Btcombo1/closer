@@ -1,0 +1,10 @@
+{
+  "name": "closer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/logic.test.js",
+    "qa": "node tests/qa-full.mjs samsung && node tests/journal-sync.mjs samsung && node tests/words-safety.mjs samsung && node tests/journal-box.mjs samsung && node tests/journal-share.mjs samsung && node tests/sync-quiet.mjs samsung && node tests/skip-step.mjs samsung && node tests/update-flow.mjs samsung && node tests/sweep.mjs samsung && node tests/qa-full.mjs pixel && node tests/journal-sync.mjs pixel && node tests/words-safety.mjs pixel && node tests/journal-box.mjs pixel && node tests/journal-share.mjs pixel && node tests/sync-quiet.mjs pixel && node tests/skip-step.mjs pixel && node tests/update-flow.mjs pixel && node tests/sweep.mjs pixel",
+    "predeploy": "npm test && npm run qa"
+  }
+}
