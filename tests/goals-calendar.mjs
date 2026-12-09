@@ -46,7 +46,7 @@ async function handle(route) {
 }
 
 const deviceName = process.argv[2] === "pixel" ? "Pixel 5" : "Galaxy S9+";
-const browser = await chromium.launch(existsSync("/usr/local/bin/google-chrome") ? { executablePath: "/usr/local/bin/google-chrome", headless: true } : { headless: true });
+const browser = await chromium.launch((() => { const exe = ["/usr/local/bin/google-chrome", "/usr/bin/google-chrome"].find((x) => existsSync(x)); return exe ? { executablePath: exe, headless: true } : { headless: true }; })());
 const token = "github_pat_goals123456789";
 const passphrase = "shared-secret-passphrase";
 const bugs = [];

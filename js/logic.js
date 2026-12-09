@@ -16,6 +16,7 @@ export function emptyState() {
     budget: { limit: "", note: "", updatedAt: null, updatedBy: null },
     questions: [],
     journal: [],
+    skips: [],
     affirmations: [],
     closure: {
       said: "",
@@ -100,6 +101,7 @@ export function normalizeState(input) {
   out.projects = Array.isArray(out.projects) ? out.projects : [];
   out.questions = Array.isArray(out.questions) ? out.questions : [];
   out.journal = Array.isArray(out.journal) ? out.journal : [];
+  out.skips = Array.isArray(out.skips) ? out.skips.filter((x) => x && typeof x.id === "string") : [];
   out.affirmations = Array.isArray(out.affirmations) ? out.affirmations : [];
   out.photos = Array.isArray(out.photos) ? out.photos : [];
   out.celebrations = Array.isArray(out.celebrations) ? out.celebrations : [];
@@ -164,6 +166,28 @@ export function canonical(value) {
     return `{${Object.keys(value)
       .sort()
       .map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** Like canonical, but ignores list order for lists of records with ids and ignores undefined fields. Used to decide if a sync really changed anything. */
+export function canonicalLoose(value) {
+  if (Array.isArray(value)) {
+    const items = value.map((item) => item);
+    const keyed = items.length > 0 && items.every((item) => item && typeof item === "object" && !Array.isArray(item) && typeof item.id === "string");
+    const parts = items.map(canonicalLoose);
+    if (keyed) {
+      const order = items.map((item, i) => [item.id, parts[i]]).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0));
+      return `[${order.map((x) => x[1]).join(",")}]`;
+    }
+    return `[${parts.join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalLoose(value[k])}`)
       .join(",")}}`;
   }
   return JSON.stringify(value ?? null);
@@ -239,7 +263,10 @@ function mergeJournalEntry(a, b) {
   // Visibility follows the later change, so a later Share or Make private sticks.
   // A later Make private must not carry the old shared plaintext onto the wire.
   // Text still comes from a private copy that has the words, so a sealed stub cannot erase the owner's draft.
-  const visibility = newerEntry.visibility || textPick?.visibility || "private";
+  // Only a finished copy can say who may read it. A stale unfinished copy (late change event, phone clock off)
+  // must never quietly turn a shared entry private or the other way round.
+  const finishedCopies = [a, b].filter((item) => item.finished).sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0));
+  const visibility = (finishedCopies[0] || newerEntry).visibility || textPick?.visibility || "private";
   const shared = visibility === "shared";
   const privateWords = withText
     .filter((item) => item.visibility !== "shared")
@@ -564,6 +591,7 @@ export function mergeState(local, remote) {
       return base;
     }),
     journal: unionById(a.journal, b.journal, mergeJournalEntry),
+    skips: unionById(a.skips, b.skips, (x, y) => newer(x, y)),
     affirmations: unionById(a.affirmations, b.affirmations, (x, y) => preferRemoval(x, y) || newer(x, y)),
     closure: mergeClosure(a.closure, b.closure),
     schedule: mergeWorkNight(a.schedule, b.schedule),
@@ -682,10 +710,24 @@ export function exerciseRevealed(rec) {
   return ["tabby", "brandon"].every((who) => ex[who]?.finished);
 }
 
+export function isSkipped(state, id) {
+  const hit = (state?.skips || []).find((x) => x && x.id === id);
+  return !!(hit && hit.active);
+}
+
+/** Steps put aside for now, in path order. A step that has since been finished is never listed. */
+export function skippedDays(state, days) {
+  return days.filter((d) => d.kind !== "date" && isSkipped(state, d.id) && !isDayComplete(state.days?.[d.id], d, state));
+}
+
 export function currentIndex(state, days) {
   for (let i = 0; i < days.length; i++) {
     if (days[i].kind === "date") continue;
-    if (!isDayComplete(state.days?.[days[i].id], days[i], state)) return i;
+    if (!isDayComplete(state.days?.[days[i].id], days[i], state)) {
+      // A skipped step never blocks the path and never counts as finished.
+      if (isSkipped(state, days[i].id)) continue;
+      return i;
+    }
   }
   return days.length;
 }
@@ -765,6 +807,9 @@ export function visibleFinishedIds(state, viewer) {
       ids.push(`j:${entry.id}:${entry.finishedAt || 0}`);
     }
   }
+  for (const skip of state?.skips || []) {
+    if (skip?.active && (skip.by || "") !== viewer) ids.push(`s:${skip.id}:${skip.updatedAt || 0}`);
+  }
   return ids.sort();
 }
 
@@ -777,6 +822,7 @@ export function describeNew(prevIds, state, viewer) {
       if (id.startsWith("q:")) return `${name} sent you a question.`;
       if (id.startsWith("m:")) return `${name} marked a reply finished.`;
       if (id.startsWith("j:")) return `${name} shared a journal entry.`;
+      if (id.startsWith("s:")) return `${name} skipped a step for now. It is saved under Skipped.`;
       return `${name} marked something finished. Your turn.`;
     });
 }

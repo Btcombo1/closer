@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
 
 const deviceName = process.argv[2] === "pixel" ? "Pixel 5" : "Galaxy S9+";
-const browser = await chromium.launch(existsSync("/usr/local/bin/google-chrome") ? { executablePath: "/usr/local/bin/google-chrome", headless: true } : { headless: true });
+const browser = await chromium.launch((() => { const exe = ["/usr/local/bin/google-chrome", "/usr/bin/google-chrome"].find((x) => existsSync(x)); return exe ? { executablePath: exe, headless: true } : { headless: true }; })());
 const bugs = [];
 const key = await generateJournalKey();
 const context = await browser.newContext({ ...devices[deviceName], serviceWorkers: "allow" });

@@ -8,7 +8,7 @@ import { allIdeas as justIdeas, INTRO as JUST_INTRO, PROMPTS as JUST_PROMPTS, LI
 import { INTRO as BE_INTRO, challengeFor, reconnectFor } from "./presence.js";
 import * as safety from "./safety.js";
 
-const APP_VERSION = "17";
+const APP_VERSION = "18";
 
 const app = {
   settings: db.loadSettings(),
@@ -368,6 +368,8 @@ async function body() {
       return viewTimeline();
     case "recover":
       return viewRecover();
+    case "skipped":
+      return viewSkipped();
     default:
       return viewToday();
   }
@@ -423,18 +425,29 @@ function keptView(def) {
   </div>`;
 }
 
+function skipButton(def) {
+  if (!def || def.kind === "date" || logic.isSkipped(app.state, def.id)) return "";
+  return `<button class="ghost full" type="button" data-action="skip-step" data-day="${esc(def.id)}">Skip for now</button><p class="quiet small">Moves on to the next step. Nothing is lost and it does not count as missed. It waits under Skipped.</p>`;
+}
+
+function skippedLink() {
+  const n = logic.skippedDays(app.state, DAYS).length;
+  if (!n) return "";
+  return `<button class="list-btn" type="button" data-go="#/skipped"><strong>Skipped steps (${n})</strong><br><small>Come back to them when you both want to</small></button>`;
+}
+
 function simpleStep(def, rec) {
-  return `<div class="view" data-day="${def.id}">${stepInner(def, rec)}</div>`;
+  return `<div class="view" data-day="${def.id}">${stepInner(def, rec)}${skippedLink()}</div>`;
 }
 
 function stepInner(def, rec) {
   const record = rec || {};
   const turn = logic.turnState(def, record, profile(), app.state);
   if (record.paused || turn.code === "paused") {
-    return `<h1>${esc(def.title)}</h1><p class="lede">This step is paused. Come back when you want.</p><button class="primary full" type="button" data-action="resume" data-day="${def.id}">Come back</button>${leftCard(def, record)}`;
+    return `<h1>${esc(def.title)}</h1><p class="lede">This step is paused. Come back when you want.</p><button class="primary full" type="button" data-action="resume" data-day="${def.id}">Come back</button>${skipButton(def)}${leftCard(def, record)}`;
   }
   if (turn.code === "waiting") {
-    return `${goalsLink()}<h1>You're done for today.</h1><p class="lede">Waiting on ${esc(otherName())}.</p>${leftCard(def, record)}`;
+    return `${goalsLink()}<h1>You're done for today.</h1><p class="lede">Waiting on ${esc(otherName())}.</p>${skipButton(def)}${leftCard(def, record)}`;
   }
   if (turn.code === "done" || logic.isDayComplete(record, def, app.state)) {
     return `${goalsLink()}<h1>Step kept.</h1><p class="lede">Next step opens tomorrow.</p><button class="primary full" type="button" data-action="continue" data-day="${def.id}">Start the next step now</button>${leftCard(def, record)}`;
@@ -442,6 +455,7 @@ function stepInner(def, rec) {
   const instruction = def.kind === "break" ? def.breakNote : def.kind === "date" ? (def.lightPrompt || "Optional. Write if you want.") : (def.prompt || "A little is enough.");
   return `${goalsLink()}<h1>${esc(def.title)}</h1>
     <p class="lede">${esc(instruction)}</p>
+    ${skipButton(def)}
     ${kindBody(def, record)}
     ${sealOffer(def, record)}
     ${leftCard(def, record)}
@@ -717,7 +731,7 @@ function viewPath() {
         const optional = d.kind === "date";
         const done = !optional && logic.isDayComplete(app.state.days[d.id], d, app.state);
         const now = !optional && DAYS[idx]?.id === d.id;
-        const label = optional ? "When you want" : done ? "Kept" : now ? "Today" : "Ahead";
+        const label = optional ? "When you want" : done ? "Kept" : logic.isSkipped(app.state, d.id) ? "Skipped" : now ? "Today" : "Ahead";
         return `<button class="day-row" type="button" data-go="#/path/${d.id}"><span><strong>${esc(d.title)}</strong><br><small>${label}</small></span>${d.core ? `<span class="heart">Heart</span>` : ""}</button>`;
       })
       .join("");
@@ -1224,8 +1238,37 @@ function goalCard(goal) {
     <button class="ghost" type="button" data-action="done-goal" data-id="${goal.id}">Mark done</button>${goal.by === profile() ? ownDelete("goal", { id: goal.id }) : ""}</article>`;
 }
 
+function viewSkipped() {
+  const list = logic.skippedDays(app.state, DAYS);
+  const rows = list
+    .map((d) => {
+      const rec = (app.state.skips || []).find((x) => x.id === d.id) || {};
+      const who = rec.by === "brandon" ? "Brandon" : rec.by === "tabby" ? "Tabby" : "One of you";
+      return `<article class="card" data-skipped="${esc(d.id)}"><p><strong>${esc(d.title)}</strong></p><p class="quiet small">Skipped by ${who} · ${esc(whenLabel(rec.updatedAt || rec.at))}</p><button class="primary full" type="button" data-go="#/path/${esc(d.id)}">Open this step</button><button class="ghost full" type="button" data-action="unskip-step" data-day="${esc(d.id)}">Put it back in order</button></article>`;
+    })
+    .join("");
+  return `<div class="view"><h1>Skipped steps</h1><p class="lede">Skipping is fine. A skipped step never counts as missed, and it never holds up the next step for either of you.</p>${rows || `<p class="quiet">Nothing is skipped right now.</p>`}<button class="text-btn" type="button" data-go="#/today">Back to today</button></div>`;
+}
+
+async function setSkip(day, active) {
+  const def = DAYS.find((d) => d.id === day);
+  if (!def || def.kind === "date") return;
+  const now = Date.now();
+  const prev = (app.state.skips || []).find((x) => x.id === day);
+  const entry = { id: day, by: profile(), at: prev?.at || now, updatedAt: Math.max(now, (prev?.updatedAt || 0) + 1), active };
+  app.state.skips = [...(app.state.skips || []).filter((x) => x.id !== day), entry];
+  app.banner = active
+    ? `Skipped for now. “${def.title}” is saved under Skipped, so you can come back to it any time.`
+    : `Put back in order. “${def.title}” is next again.`;
+  if (active) app.lastSaved = null;
+  markEdit();
+  if (active) go("#/today");
+  await saveAndSync();
+}
+
 function viewMore() {
   const items = [
+    ["skipped", "Skipped steps"],
     ["goals", "Goals"],
     ["calendar", "Calendar"],
     ["album", "Photos"],
@@ -1322,7 +1365,7 @@ function viewSettings() {
     (name, i) =>
       `<label class="check"><input type="checkbox" data-action="work-night" data-dow="${i}" ${nights[i] ? "checked" : ""}> <span>${name} night</span></label>`
   ).join("");
-  return `<div class="view"><h1>Settings</h1><p class="quiet">Version ${APP_VERSION}. Your words send on their own when you have signal.</p>
+  return `<div class="view"><h1>Settings</h1><p class="quiet">Version ${APP_VERSION}. Your words send on their own when you have signal.</p><button class="ghost full" type="button" data-action="check-update">Check for update</button>
     <div class="card" id="sync-key-card"><p class="kicker">Sync key</p>
       <p>Paste a new GitHub token here. Your answers and passphrase stay on this phone.</p>
       <label>Sync key<input id="sync-key" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="github_pat_…"></label>
@@ -1374,6 +1417,10 @@ function pairLink() {
 }
 
 function allDone() {
+  const left = logic.skippedDays(app.state, DAYS).length;
+  if (left) {
+    return `<div class="view"><h1>Everything else is kept.</h1><p class="lede">${left === 1 ? "One step is" : `${left} steps are`} waiting under Skipped. Open one when you both want to.</p>${skippedLink()}</div>`;
+  }
   return `<div class="view"><h1>You kept the whole path.</h1><p class="lede">The record stays. If the feeling comes back, add to the chapter. You do not start over.</p><button class="primary" type="button" data-go="#/keepsake">Open the keepsake</button></div>`;
 }
 
@@ -1562,6 +1609,8 @@ async function chooseProfile(name) {
 
 function handle(action, btn) {
   const day = btn.dataset.day;
+  if (action === "skip-step") runFinish(setSkip(btn.dataset.day, true));
+  if (action === "unskip-step") runFinish(setSkip(btn.dataset.day, false));
   if (action === "pause") {
     const rec = dayRec(day);
     rec.paused = true;
@@ -1812,6 +1861,7 @@ function handle(action, btn) {
   if (action === "save-passphrase") savePassphrase();
   if (action === "open-sync-key") openSyncKey();
   if (action === "update-now") applyUpdate();
+  if (action === "check-update") checkForUpdate({ manual: true, force: true });
   if (action === "clear-secrets") {
     app.settings.token = "";
     app.settings.passphrase = "";
@@ -3154,18 +3204,123 @@ function applyUpdate() {
   const reg = app.swReg;
   const waiting = reg?.waiting;
   if (waiting) waiting.postMessage({ type: "SKIP_WAITING" });
-  else location.reload();
+  else reloadSafely();
 }
+
+/** Reload to pick up a new version without losing a word: wait for a pause in typing, flush to the phone, then reload once. */
+async function reloadSafely(tries = 0) {
+  if (app.reloading) return;
+  const active = document.activeElement;
+  const typing = active && (active.tagName === "TEXTAREA" || (active.tagName === "INPUT" && active.type !== "checkbox"));
+  if (typing && Date.now() - (app.lastKeyAt || 0) < 4000 && tries < 10) {
+    setTimeout(() => reloadSafely(tries + 1), 2000);
+    return;
+  }
+  app.reloading = true;
+  try {
+    if (active && active !== document.body && active.blur) active.blur();
+    clearTimeout(app.saveTimer);
+    app.state.updatedAt = Date.now();
+    keepWords("before-update");
+    await db.saveState(app.state);
+    db.saveSettings(app.settings);
+  } catch {
+    /* the words are still in the phone's own copy; reload anyway */
+  }
+  location.reload();
+}
+
+const APP_FILES = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/logic.js", "./js/crypto.js", "./js/db.js", "./js/sync.js", "./js/program.js", "./js/dates.js", "./js/justus.js", "./js/presence.js", "./js/safety.js", "./js/vendor/qrcode.js", "./manifest.json"];
+
+function latestVersionFrom(text) {
+  const m = /closer-v(\d+)/.exec(String(text || ""));
+  return m ? Number(m[1]) : 0;
+}
+
+/** Ask the server which version is newest. If this phone is behind, make it update, and if the normal way stalls, clear the app files and reload. */
+async function checkForUpdate({ force = false, manual = false } = {}) {
+  if (!("serviceWorker" in navigator) || app.reloading) return "skip";
+  let newest = 0;
+  try {
+    const res = await fetch(`./sw.js?v=${Date.now()}`, { cache: "no-store" });
+    if (res.ok) newest = latestVersionFrom(await res.text());
+  } catch {
+    if (manual) {
+      app.banner = "Could not check for an update. Check your signal.";
+      render();
+    }
+    return "offline";
+  }
+  try {
+    await app.swReg?.update();
+  } catch {
+    /* the server file check below still decides */
+  }
+  const mine = Number(APP_VERSION);
+  if (!newest || newest <= mine) {
+    if (manual) {
+      app.banner = `You have the newest version (${APP_VERSION}).`;
+      render();
+    }
+    return "current";
+  }
+  if (manual) {
+    app.banner = `Updating to version ${newest}…`;
+    render();
+  }
+  // The new worker installs and takes over by itself (controllerchange reloads, after a pause in typing).
+  // If the browser's own check is stuck on the old worker, register the new one under its own address. That is a
+  // different script, so the browser must fetch it fresh and install it.
+  clearTimeout(app.forceTimer);
+  clearTimeout(app.lastResortTimer);
+  app.forceTimer = setTimeout(async () => {
+    if (app.reloading) return;
+    try {
+      await navigator.serviceWorker.register(`./sw.js?v=${newest}`, { updateViaCache: "none" });
+    } catch {
+      /* the last resort below still runs */
+    }
+  }, 8000);
+  app.lastResortTimer = setTimeout(async () => {
+    if (app.reloading) return;
+    let forcedFor = "";
+    try {
+      forcedFor = sessionStorage.getItem("closer.forcedFor") || "";
+    } catch {
+      forcedFor = "";
+    }
+    if (forcedFor === String(newest) && !force) return;
+    try {
+      sessionStorage.setItem("closer.forcedFor", String(newest));
+    } catch {
+      /* ignore */
+    }
+    await Promise.all(APP_FILES.map((url) => fetch(url, { cache: "reload" }).catch(() => null)));
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch {
+      /* ignore */
+    }
+    reloadSafely();
+  }, 45000);
+  return "updating";
+}
+
+document.body.addEventListener("input", () => {
+  app.lastKeyAt = Date.now();
+});
 
 if ("serviceWorker" in navigator) {
   if (navigator.serviceWorker.controller) {
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (app.reloading) return;
-      app.reloading = true;
-      location.reload();
+      reloadSafely();
     });
   }
-  navigator.serviceWorker.register("./sw.js").then((reg) => {
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
     app.swReg = reg;
     const flag = () => {
       if (reg.waiting && navigator.serviceWorker.controller) {
@@ -3178,7 +3333,16 @@ if ("serviceWorker" in navigator) {
       const worker = reg.installing;
       worker?.addEventListener("statechange", flag);
     });
+    checkForUpdate();
   }).catch(() => {});
+  const recheck = () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  };
+  document.addEventListener("visibilitychange", recheck);
+  window.addEventListener("focus", recheck);
+  window.addEventListener("online", recheck);
+  window.addEventListener("pageshow", recheck);
+  setInterval(recheck, 5 * 60 * 1000);
 }
 
 /* ---------- Words safety, Saved card, and Recover lost words (v15) ---------- */

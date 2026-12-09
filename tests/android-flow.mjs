@@ -57,7 +57,7 @@ const spec = specs[target];
 if (!spec) throw new Error(`Unknown target ${target}`);
 const browser = spec.engine === "webkit"
   ? await webkit.launch({ headless: true })
-  : await chromium.launch(existsSync("/usr/local/bin/google-chrome") ? { executablePath: "/usr/local/bin/google-chrome", headless: true } : { headless: true });
+  : await chromium.launch((() => { const exe = ["/usr/local/bin/google-chrome", "/usr/bin/google-chrome"].find((x) => existsSync(x)); return exe ? { executablePath: exe, headless: true } : { headless: true }; })());
 const device = devices[spec.device];
 const passphrase = "shared-secret-passphrase";
 const token = "github_pat_androidflow123456";

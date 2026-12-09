@@ -74,11 +74,23 @@ export async function generateJournalKey() {
   return bytesToB64(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+// The same words under the same key are sealed once per app session and the sealed copy is reused.
+// Without this every sync produced fresh ciphertext, so an idle phone looked "changed" and wrote
+// to GitHub on every poll. Two phones doing that collided with each other and sync kept failing.
+const SEAL_CACHE = new Map();
+const SEAL_CACHE_MAX = 400;
+
 export async function encryptString(text, keyB64) {
+  const cacheKey = `${keyB64}\u0000${text}`;
+  const hit = SEAL_CACHE.get(cacheKey);
+  if (hit) return { iv: hit.iv, ct: hit.ct };
   const key = await importRawKey(keyB64);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, utf8ToBytes(text));
-  return { iv: bytesToB64(iv), ct: bytesToB64(new Uint8Array(ct)) };
+  const sealed = { iv: bytesToB64(iv), ct: bytesToB64(new Uint8Array(ct)) };
+  if (SEAL_CACHE.size >= SEAL_CACHE_MAX) SEAL_CACHE.delete(SEAL_CACHE.keys().next().value);
+  SEAL_CACHE.set(cacheKey, sealed);
+  return { ...sealed };
 }
 
 export async function decryptString(payload, keyB64) {

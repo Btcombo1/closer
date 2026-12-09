@@ -1,6 +1,6 @@
 /** GitHub contents API sync. Transport is injectable for tests. */
 
-import { canonical } from "./logic.js";
+import { canonical, canonicalLoose } from "./logic.js";
 import { bytesToB64, b64ToBytes, utf8ToBytes, bytesToUtf8 } from "./crypto.js";
 
 export const GITHUB_OWNER = "Btcombo1";
@@ -161,7 +161,7 @@ export async function syncNow({
   decryptState,
   photos = [],
   photoStore,
-  retries = 3,
+  retries = 5,
 }) {
   const { mergeState, stripPrivateJournalPlaintext } = await import("./logic.js");
   let local = localState;
@@ -189,7 +189,7 @@ export async function syncNow({
     }
     const merged = stripPrivateJournalPlaintext(remoteState ? mergeState(local, remoteState) : local);
     local = merged;
-    const changed = !remoteState || canonical(merged) !== canonical(remoteState);
+    const changed = !remoteState || canonicalLoose(merged) !== canonicalLoose(remoteState);
     if (!changed) {
       await syncPhotos(photos.length ? photos : merged.photos, transport, photoStore);
       return { state: merged, status: "up-to-date" };
@@ -205,6 +205,7 @@ export async function syncNow({
       return { state: merged, status: remoteSha ? "synced" : "created" };
     } catch (err) {
       if (err.status !== 409 || attempt === retries - 1) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 120 + Math.floor(Math.random() * 380)));
     }
   }
   throw new Error("Sync could not finish.");

@@ -23,6 +23,9 @@ import {
   partnerStatus,
   stripForeignDrafts,
   stripPrivateJournalPlaintext,
+  isSkipped,
+  skippedDays,
+  canonicalLoose,
   describeNew,
   visibleFinishedIds,
 } from "../js/logic.js";
@@ -676,4 +679,72 @@ test("v15: Version 14 data upgrades without losing or publishing anything", () =
   assert.equal(state.journal[0].ack.text, "Dec 3");
   assert.equal(state.questions[0].finished, false);
   assert.equal(state.questions[0].text, "draft q");
+});
+
+
+/* ---------- v18: skip for now, quiet sync ---------- */
+test("v18: skipping moves on, is not finished, and never blocks either phone", () => {
+  const first = DAYS.find((d) => d.kind !== "date");
+  const real = DAYS.filter((d) => d.kind !== "date");
+  const second = real[1];
+  const base = normalizeState({});
+  assert.equal(currentIndex(base, DAYS), first.index);
+  const skipped = normalizeState({ skips: [{ id: first.id, by: "brandon", at: 5, updatedAt: 5, active: true }] });
+  assert.equal(currentIndex(skipped, DAYS), second.index);
+  assert.equal(isDayComplete(skipped.days[first.id], first, skipped), false);
+  assert.deepEqual(skippedDays(skipped, DAYS).map((d) => d.id), [first.id]);
+  // The other phone has not heard yet: merging keeps the skip, either way round.
+  const a = mergeState(base, skipped);
+  const b = mergeState(skipped, base);
+  assert.equal(isSkipped(a, first.id), true);
+  assert.equal(isSkipped(b, first.id), true);
+  assert.equal(currentIndex(a, DAYS), second.index);
+  // Putting it back is a later change and wins over the older skip on both phones.
+  const unskipped = normalizeState({ skips: [{ id: first.id, by: "tabby", at: 5, updatedAt: 9, active: false }] });
+  assert.equal(isSkipped(mergeState(skipped, unskipped), first.id), false);
+  assert.equal(isSkipped(mergeState(unskipped, skipped), first.id), false);
+  assert.equal(currentIndex(mergeState(unskipped, skipped), DAYS), first.index);
+  // The other person is told, the skipper is not.
+  assert.ok(visibleFinishedIds(skipped, "tabby").some((id) => id.startsWith("s:")));
+  assert.ok(!visibleFinishedIds(skipped, "brandon").some((id) => id.startsWith("s:")));
+  assert.match(describeNew([], skipped, "tabby")[0], /skipped a step for now/);
+});
+
+test("v18: a skipped step that is finished later leaves the Skipped list", () => {
+  const brk = DAYS.find((d) => d.kind === "break");
+  const skippedOnly = normalizeState({ skips: [{ id: brk.id, by: "tabby", at: 1, updatedAt: 1, active: true }] });
+  assert.deepEqual(skippedDays(skippedOnly, DAYS).map((d) => d.id), [brk.id]);
+  const done = normalizeState({
+    skips: [{ id: brk.id, by: "tabby", at: 1, updatedAt: 1, active: true }],
+    days: { [brk.id]: { ack: { tabby: 5, brandon: 6 } } },
+  });
+  assert.equal(isDayComplete(done.days[brk.id], brk, done), true);
+  assert.equal(skippedDays(done, DAYS).length, 0);
+});
+
+test("v18: idle sync compares by content, not by list order or empty fields", () => {
+  const a = { journal: [{ id: "a", text: "x", ack: undefined }, { id: "b", text: "y" }], skips: [] };
+  const b = { journal: [{ id: "b", text: "y" }, { id: "a", text: "x" }], skips: [] };
+  assert.equal(canonicalLoose(a), canonicalLoose(b));
+  const c = { journal: [{ id: "b", text: "y2" }, { id: "a", text: "x" }], skips: [] };
+  assert.notEqual(canonicalLoose(a), canonicalLoose(c));
+  assert.notEqual(canonicalLoose({ q: [1, 2] }), canonicalLoose({ q: [2, 1] }));
+});
+
+test("v18: a finished journal entry stays finished when an older or later-stamped unfinished copy arrives, for both people", () => {
+  for (const who of ["tabby", "brandon"]) {
+    const finished = { id: "j1", by: who, text: "done words", finished: true, finishedAt: 100, visibility: "shared", share: true, updatedAt: 100 };
+    const staleDraft = { id: "j1", by: who, text: "done words", finished: false, share: true, updatedAt: 300 };
+    const olderDraft = { id: "j1", by: who, text: "done", finished: false, updatedAt: 50 };
+    for (const merged of [
+      mergeState({ journal: [finished] }, { journal: [staleDraft] }),
+      mergeState({ journal: [staleDraft] }, { journal: [finished] }),
+      mergeState({ journal: [olderDraft] }, { journal: [finished] }),
+    ]) {
+      const e = merged.journal.find((x) => x.id === "j1");
+      assert.equal(e.finished, true);
+      assert.equal(e.visibility, "shared");
+      assert.equal(e.text.startsWith("done"), true);
+    }
+  }
 });
